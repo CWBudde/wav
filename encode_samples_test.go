@@ -2,6 +2,7 @@ package wav
 
 import (
 	"bytes"
+	"errors"
 	"math"
 	"testing"
 
@@ -136,5 +137,27 @@ func TestEncodeSamplesReportsWriteFailure(t *testing.T) {
 
 	if err := EncodeSamples(writer, []float32{0}, 48000, 16, 1, wavFormatPCM); err == nil {
 		t.Fatal("a failed write was not reported")
+	}
+}
+
+// Checked on the count alone, since the smallest rejected signal takes gigabytes.
+func TestEncodeSamplesRejectsSizesBeyondRIFF(t *testing.T) {
+	const largest = (math.MaxUint32 - 44) / 8
+
+	for _, testCase := range []struct {
+		name  string
+		count int
+		want  error
+	}{
+		{"largest that fits", largest, nil},
+		{"one more sample", largest + 1, errIntSize},
+		{"data size wrapping to zero", 1 << 29, errIntSize},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			encoder := NewEncoder(new(intMemoryWriter), 48000, 64, 1, wavFormatIEEEFloat)
+			if err := encoder.validateSamplesFormat(testCase.count); !errors.Is(err, testCase.want) {
+				t.Fatalf("%d samples: error = %v, want %v", testCase.count, err, testCase.want)
+			}
+		})
 	}
 }

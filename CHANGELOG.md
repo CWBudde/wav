@@ -5,7 +5,8 @@
 - Add `EncodeSamples`, which writes a slice of `float32` or `float64` samples as
   one complete PCM or IEEE float WAV file. It replaces creating an encoder,
   filling an `audio.Float32Buffer`, writing and closing. Invalid formats, partial
-  frames and non-finite PCM samples are rejected before anything is written.
+  frames, non-finite PCM samples and signals too long for RIFF's 32-bit sizes are
+  rejected before anything is written.
 
 ## [v0.1.4] - 2026-10-04
 

@@ -154,17 +154,27 @@ func (e *Encoder) validateIntFormat(buf *audio.IntBuffer) error {
 }
 
 func (e *Encoder) validateIntCodes(data []int) error {
-	bytes := uint64(len(data)) * uint64(e.BitDepth/8)
+	if err := e.validateDataSize(len(data)); err != nil {
+		return err
+	}
+
+	return e.validateIntRange(data)
+}
+
+// validateDataSize reports whether count more samples keep the file within what
+// RIFF's 32-bit sizes and this machine can hold.
+func (e *Encoder) validateDataSize(count int) error {
+	bytes := uint64(count) * uint64(e.BitDepth/8)
 
 	maxInt := int(^uint(0) >> 1)
 	if e.WrittenBytes < 0 || bytes > uint64(maxInt) ||
 		uint64(e.WrittenBytes)+bytes+44 > math.MaxUint32 ||
 		uint64(e.WrittenBytes)+bytes+44 > uint64(maxInt) ||
-		e.frames < 0 || len(data)/e.NumChans > maxInt-e.frames {
+		e.frames < 0 || count/e.NumChans > maxInt-e.frames {
 		return errIntSize
 	}
 
-	return e.validateIntRange(data)
+	return nil
 }
 
 func (e *Encoder) validateIntRange(data []int) error {

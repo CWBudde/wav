@@ -74,7 +74,7 @@ func (e *Encoder) validateSamplesFormat(count int) error {
 		return errIntBufferFormat
 	}
 
-	return nil
+	return e.validateDataSize(count)
 }
 
 func validateSampleEncoding(audioFormat, bitDepth int) error {
