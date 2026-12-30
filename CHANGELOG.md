@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.5
+
+- Add `EncodeSamples`, which writes a slice of `float32` or `float64` samples as
+  one complete PCM or IEEE float WAV file. It replaces creating an encoder,
+  filling an `audio.Float32Buffer`, writing and closing. Invalid formats, partial
+  frames and non-finite PCM samples are rejected before anything is written.
+
 ## [v0.1.4] - 2026-10-04
 
 - Correct unsigned 8-bit PCM float conversion to `(byte - 128) / 128` and

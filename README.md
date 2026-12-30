@@ -81,6 +81,13 @@ if err := encoder.Close(); err != nil {
 }
 ```
 
+When the whole signal is already in memory, `EncodeSamples` does all three steps.
+It takes `[]float32` or `[]float64`, interleaved if there are several channels:
+
+```go
+err = wav.EncodeSamples(out, samples, 44100, 16, 2, 1) // sampleRate, bitDepth, channels, PCM format
+```
+
 ### Reading metadata
 
 ```go
