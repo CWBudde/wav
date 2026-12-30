@@ -1,6 +1,9 @@
 package wav
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,48 +13,29 @@ import (
 )
 
 func TestNewEncoderFromDecoder_CopiesRoundTripFields(t *testing.T) {
-	outPath := filepath.Join(t.TempDir(), "from_decoder.wav")
-
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatalf("create output: %v", err)
-	}
-	defer out.Close()
-
-	subFormat := makeSubFormatGUID(wavFormatPCM)
 	dec := &Decoder{
 		SampleRate:     44100,
 		BitDepth:       16,
 		NumChans:       2,
 		WavAudioFormat: wavFormatPCM,
-		FmtChunk: &FmtChunk{
-			FormatTag: wavFormatExtensible,
-			Extensible: &FmtExtensible{
-				ValidBitsPerSample: 16,
-				ChannelMask:        0x3,
-				SubFormat:          subFormat,
-			},
-		},
-		UnknownChunks: []RawChunk{
-			{ID: [4]byte{'J', 'U', 'N', 'K'}, Size: 3, Data: []byte{1, 2, 3}, BeforeData: true},
-		},
+		FmtChunk:       newExtensibleFmtChunk(),
+		UnknownChunks:  newJunkChunks(true),
 	}
+	enc := NewEncoderFromDecoder(nopWriteSeeker{buf: new(bytes.Buffer)}, dec)
 
-	enc := NewEncoderFromDecoder(out, dec)
-	if enc.SampleRate != int(dec.SampleRate) {
-		t.Fatalf("sample rate mismatch: got %d want %d", enc.SampleRate, dec.SampleRate)
-	}
-
-	if enc.BitDepth != int(dec.BitDepth) {
-		t.Fatalf("bit depth mismatch: got %d want %d", enc.BitDepth, dec.BitDepth)
-	}
-
-	if enc.NumChans != int(dec.NumChans) {
-		t.Fatalf("channels mismatch: got %d want %d", enc.NumChans, dec.NumChans)
-	}
-
-	if enc.WavAudioFormat != int(dec.WavAudioFormat) {
-		t.Fatalf("audio format mismatch: got %d want %d", enc.WavAudioFormat, dec.WavAudioFormat)
+	for _, field := range []struct {
+		name      string
+		got, want int
+	}{
+		{"sample rate", enc.SampleRate, int(dec.SampleRate)},
+		{"bit depth", enc.BitDepth, int(dec.BitDepth)},
+		{"channels", enc.NumChans, int(dec.NumChans)},
+		{"audio format", enc.WavAudioFormat, int(dec.WavAudioFormat)},
+		{"unknown chunk count", len(enc.UnknownChunks), 1},
+	} {
+		if field.got != field.want {
+			t.Fatalf("%s mismatch: got %d want %d", field.name, field.got, field.want)
+		}
 	}
 
 	if enc.FmtChunk == nil || enc.FmtChunk.Extensible == nil {
@@ -60,10 +44,6 @@ func TestNewEncoderFromDecoder_CopiesRoundTripFields(t *testing.T) {
 
 	if enc.FmtChunk == dec.FmtChunk {
 		t.Fatal("fmt chunk should be deep-copied")
-	}
-
-	if len(enc.UnknownChunks) != 1 {
-		t.Fatalf("unknown chunk count mismatch: got %d", len(enc.UnknownChunks))
 	}
 
 	if &enc.UnknownChunks[0] == &dec.UnknownChunks[0] {
@@ -149,6 +129,33 @@ func TestEncoderWriteFrameErrors(t *testing.T) {
 	})
 }
 
+// failOnceWriteSeeker rejects its first write and accepts all later ones.
+type failOnceWriteSeeker struct {
+	nopWriteSeeker
+
+	failed bool
+}
+
+func (f *failOnceWriteSeeker) Write(data []byte) (int, error) {
+	if !f.failed {
+		f.failed = true
+
+		return 0, io.ErrClosedPipe
+	}
+
+	return f.nopWriteSeeker.Write(data)
+}
+
+func TestEncoderWriteFrameReportsHeaderError(t *testing.T) {
+	out := &failOnceWriteSeeker{nopWriteSeeker: nopWriteSeeker{buf: new(bytes.Buffer)}, failed: false}
+	enc := NewEncoder(out, 44100, 16, 1, wavFormatPCM)
+
+	err := enc.WriteFrame(float32(0))
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected the header write error, got %v", err)
+	}
+}
+
 func TestEncoderWriteNilBuffer(t *testing.T) {
 	out, err := os.Create(filepath.Join(t.TempDir(), "nil.wav"))
 	if err != nil {
@@ -185,42 +192,16 @@ func TestEncoderWriteIEEEFloatInvalidBitDepth(t *testing.T) {
 
 func TestEncoderWriteIEEEFloat64RoundTrip(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "float64.wav")
-
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatalf("create output: %v", err)
-	}
-
-	enc := NewEncoder(out, 44100, 64, 1, wavFormatIEEEFloat)
 	in := &audio.Float32Buffer{
 		Format: &audio.Format{NumChannels: 1, SampleRate: 44100},
 		Data:   []float32{-1.2, -0.5, 0.0, 0.5, 1.2},
 	}
 
-	if err := enc.Write(in); err != nil {
-		t.Fatalf("encode failed: %v", err)
-	}
+	encodeFile(t, outPath, in, func(out io.WriteSeeker) *Encoder {
+		return NewEncoder(out, 44100, 64, 1, wavFormatIEEEFloat)
+	})
 
-	if err := enc.Close(); err != nil {
-		t.Fatalf("close failed: %v", err)
-	}
-
-	if err := out.Close(); err != nil {
-		t.Fatalf("close output: %v", err)
-	}
-
-	file, err := os.Open(outPath)
-	if err != nil {
-		t.Fatalf("open encoded file: %v", err)
-	}
-	defer file.Close()
-
-	dec := NewDecoder(file)
-
-	buf, err := dec.FullPCMBuffer()
-	if err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
+	dec, buf := decodeFile(t, outPath)
 
 	if int(dec.WavAudioFormat) != wavFormatIEEEFloat {
 		t.Fatalf("expected float wav format, got %d", dec.WavAudioFormat)
@@ -230,16 +211,7 @@ func TestEncoderWriteIEEEFloat64RoundTrip(t *testing.T) {
 		t.Fatalf("expected bit depth 64, got %d", dec.BitDepth)
 	}
 
-	if len(buf.Data) != len(in.Data) {
-		t.Fatalf("expected %d samples, got %d", len(in.Data), len(buf.Data))
-	}
-
-	expected := in.Data
-	for i := range expected {
-		if !float32ApproxEqual(buf.Data[i], expected[i], 1e-6) {
-			t.Fatalf("sample %d mismatch, expected %.6f got %.6f", i, expected[i], buf.Data[i])
-		}
-	}
+	assertFloat32SlicesClose(t, buf.Data, in.Data, 1e-6)
 }
 
 func TestEncoderWriteFrameFloat64IEEE64(t *testing.T) {
@@ -302,55 +274,22 @@ func TestEncoderWriteG711RoundTrip(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			outPath := filepath.Join(t.TempDir(), testCase.name+".wav")
 
-			out, err := os.Create(outPath)
-			if err != nil {
-				t.Fatalf("create output: %v", err)
-			}
-
-			enc := NewEncoder(out, 8000, 8, 1, testCase.format)
 			in := &audio.Float32Buffer{
 				Format: &audio.Format{NumChannels: 1, SampleRate: 8000},
 				Data:   []float32{-0.9, -0.3, 0.0, 0.3, 0.9},
 			}
 
-			if err := enc.Write(in); err != nil {
-				t.Fatalf("encode failed: %v", err)
-			}
+			encodeFile(t, outPath, in, func(out io.WriteSeeker) *Encoder {
+				return NewEncoder(out, 8000, 8, 1, testCase.format)
+			})
 
-			if err := enc.Close(); err != nil {
-				t.Fatalf("close failed: %v", err)
-			}
-
-			if err := out.Close(); err != nil {
-				t.Fatalf("close output: %v", err)
-			}
-
-			file, err := os.Open(outPath)
-			if err != nil {
-				t.Fatalf("open encoded file: %v", err)
-			}
-			defer file.Close()
-
-			dec := NewDecoder(file)
-
-			buf, err := dec.FullPCMBuffer()
-			if err != nil {
-				t.Fatalf("decode failed: %v", err)
-			}
+			dec, buf := decodeFile(t, outPath)
 
 			if int(dec.WavAudioFormat) != testCase.format {
 				t.Fatalf("expected format %d, got %d", testCase.format, dec.WavAudioFormat)
 			}
 
-			if len(buf.Data) != len(in.Data) {
-				t.Fatalf("expected %d samples, got %d", len(in.Data), len(buf.Data))
-			}
-
-			for i := range in.Data {
-				if !float32ApproxEqual(buf.Data[i], in.Data[i], 0.12) {
-					t.Fatalf("sample %d mismatch, expected %.3f got %.3f", i, in.Data[i], buf.Data[i])
-				}
-			}
+			assertFloat32SlicesClose(t, buf.Data, in.Data, 0.12)
 		})
 	}
 }

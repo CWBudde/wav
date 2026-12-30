@@ -8,10 +8,15 @@ import (
 	"github.com/cwbudde/wav"
 )
 
+const (
+	lengthFlag = "-length"
+	outputFlag = "-output"
+)
+
 func TestRunGeneratesWavFile(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "sine.wav")
 
-	err := run([]string{"-output", outPath, "-length", "0.01", "-frequency", "220"})
+	err := run([]string{outputFlag, outPath, lengthFlag, "0.01", "-frequency", "220"})
 	if err != nil {
 		t.Fatalf("run failed: %v", err)
 	}
@@ -50,7 +55,7 @@ func TestRunGeneratesWavFile(t *testing.T) {
 }
 
 func TestRunFlagParseError(t *testing.T) {
-	err := run([]string{"-length", "not-a-number"})
+	err := run([]string{lengthFlag, "not-a-number"})
 	if err == nil {
 		t.Fatalf("expected failure for invalid flag value")
 	}
@@ -59,7 +64,7 @@ func TestRunFlagParseError(t *testing.T) {
 func TestRunDefaultParams(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "default.wav")
 
-	err := run([]string{"-output", outPath, "-length", "0.005"})
+	err := run([]string{outputFlag, outPath, lengthFlag, "0.005"})
 	if err != nil {
 		t.Fatalf("run with defaults failed: %v", err)
 	}
@@ -84,7 +89,7 @@ func TestRunDefaultParams(t *testing.T) {
 }
 
 func TestRunInvalidOutputPath(t *testing.T) {
-	err := run([]string{"-output", "/nonexistent/dir/file.wav", "-length", "0.001"})
+	err := run([]string{outputFlag, "/nonexistent/dir/file.wav", lengthFlag, "0.001"})
 	if err == nil {
 		t.Fatal("expected error for invalid output path")
 	}

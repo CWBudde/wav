@@ -2,6 +2,7 @@ package wav
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/go-audio/audio"
 )
 
+//nolint:gochecknoglobals // reference data; Go has no constant slices.
 var kickSamples = []int{
 	0, 0, 0, 0, 0, 0, 3, 3, 28, 28, 130, 130, 436, 436, 1103, 1103, 2140, 2140, 3073, 3073,
 	2884, 2884, 760, 760, -2755, -2755, -5182, -5182, -3860, -3860, 1048, 1048, 5303, 5303,
@@ -32,7 +34,7 @@ var kickSamples = []int{
 }
 
 func TestDecoderSeek(t *testing.T) {
-	file, err := os.Open("fixtures/bass.wav")
+	file, err := os.Open(fixtureBass)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestDecoderSeek(t *testing.T) {
 }
 
 func TestDecoderRewind(t *testing.T) {
-	file, err := os.Open("fixtures/bass.wav")
+	file, err := os.Open(fixtureBass)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +97,7 @@ func TestDecoder_Duration(t *testing.T) {
 		in       string
 		duration time.Duration
 	}{
-		{"fixtures/kick.wav", 204172335 * time.Nanosecond},
+		{fixtureKick, 204172335 * time.Nanosecond},
 	}
 
 	for _, testCase := range testCases {
@@ -125,26 +127,26 @@ func TestDecoder_IsValidFile(t *testing.T) {
 		in      string
 		isValid bool
 	}{
-		{"fixtures/kick.wav", true},
-		{"fixtures/bass.wav", true},
+		{fixtureKick, true},
+		{fixtureBass, true},
 		{"fixtures/dirty-kick-24b441k.wav", true},
 		{"fixtures/sample.avi", false},
 		{"fixtures/bloop.aif", false},
 		{"fixtures/bwf.wav", true},
 		// M1F1 AFsp test files
-		{"fixtures/M1F1-uint8-AFsp.wav", true},
-		{"fixtures/M1F1-int16-AFsp.wav", true},
-		{"fixtures/M1F1-int24-AFsp.wav", true},
-		{"fixtures/M1F1-int32-AFsp.wav", true},
-		{"fixtures/M1F1-float32-AFsp.wav", true},
-		{"fixtures/M1F1-float64-AFsp.wav", true},
-		{"fixtures/M1F1-Alaw-AFsp.wav", true},
+		{fixtureUint8, true},
+		{fixtureInt16, true},
+		{fixtureInt24, true},
+		{fixtureInt32, true},
+		{fixtureFloat32, true},
+		{fixtureFloat64, true},
+		{fixtureALaw, true},
 		{"fixtures/M1F1-AlawWE-AFsp.wav", true},
-		{"fixtures/M1F1-mulaw-AFsp.wav", true},
+		{fixtureMuLaw, true},
 		{"fixtures/M1F1-mulawWE-AFsp.wav", true},
 		// Stereo test files
-		{"fixtures/stereol.wav", true},
-		{"fixtures/stereofl.wav", true},
+		{fixtureStereo, true},
+		{fixtureStereoF32, true},
 		// Edge case files
 		{"fixtures/GLASS.WAV", true},
 		{"fixtures/Utopia-Critical-Stop.wav", true},
@@ -152,9 +154,9 @@ func TestDecoder_IsValidFile(t *testing.T) {
 		{"fixtures/M1F1-int12-AFsp.wav", true},
 		{"fixtures/Pmiscck.wav", true},
 		{"fixtures/Ptjunk.wav", true},
-		{"fixtures/addf8-GSM-GW.wav", true},
-		{"fixtures/truspech.wav", true},
-		{"fixtures/voxware.wav", true},
+		{fixtureGSM, true},
+		{fixtureTrueSpeech, true},
+		{fixtureVoxware, true},
 	}
 
 	for _, testCase := range testCases {
@@ -180,14 +182,14 @@ func TestDecoder_G711FullPCMBuffer(t *testing.T) {
 		sourceBitDep int
 	}{
 		{
-			input:        "fixtures/M1F1-Alaw-AFsp.wav",
+			input:        fixtureALaw,
 			format:       6, // wavFormatALaw
 			sampleRate:   8000,
 			numChannels:  2,
 			sourceBitDep: 8,
 		},
 		{
-			input:        "fixtures/M1F1-mulaw-AFsp.wav",
+			input:        fixtureMuLaw,
 			format:       7, // wavFormatMuLaw
 			sampleRate:   8000,
 			numChannels:  2,
@@ -267,7 +269,7 @@ func TestReadContent(t *testing.T) {
 		total int64
 		err   error
 	}{
-		{"fixtures/kick.wav", 180896, nil},
+		{fixtureKick, 180896, nil},
 		{"fixtures/bwf.wav", 1003870765, nil},
 	}
 
@@ -302,7 +304,7 @@ func TestDecoder_Attributes(t *testing.T) {
 		bitDepth       int
 	}{
 		{
-			in:             "fixtures/kick.wav",
+			in:             fixtureKick,
 			numChannels:    1,
 			sampleRate:     22050,
 			avgBytesPerSec: 44100,
@@ -365,7 +367,7 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 		samplesAvailable int
 	}{
 		{
-			"fixtures/bass.wav",
+			fixtureBass,
 			"bass.wav 2 ch,  44100 Hz, 24-bit little-endian signed integer",
 			24,
 			[]int{
@@ -376,7 +378,7 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 			47914,
 		},
 		{
-			"fixtures/kick-16b441k.wav",
+			fixtureKick16,
 			"kick-16b441k.wav 2 ch,  44100 Hz, '16-bit little-endian signed integer",
 			16,
 			kickSamples,
@@ -398,14 +400,14 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 		},
 		// M1F1 AFsp test files
 		{
-			"fixtures/M1F1-uint8-AFsp.wav",
+			fixtureUint8,
 			"M1F1-uint8-AFsp.wav 2 ch, 8000 Hz, 8-bit unsigned integer",
 			8,
 			nil,
 			46986,
 		},
 		{
-			"fixtures/M1F1-int16-AFsp.wav",
+			fixtureInt16,
 			"M1F1-int16-AFsp.wav 2 ch, 8000 Hz, 16-bit signed integer",
 			16,
 			nil,
@@ -419,28 +421,28 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 			46986,
 		},
 		{
-			"fixtures/M1F1-int24-AFsp.wav",
+			fixtureInt24,
 			"M1F1-int24-AFsp.wav 2 ch, 8000 Hz, 24-bit signed integer",
 			24,
 			nil,
 			46986,
 		},
 		{
-			"fixtures/M1F1-int32-AFsp.wav",
+			fixtureInt32,
 			"M1F1-int32-AFsp.wav 2 ch, 8000 Hz, 32-bit signed integer",
 			32,
 			nil,
 			46986,
 		},
 		{
-			"fixtures/M1F1-float32-AFsp.wav",
+			fixtureFloat32,
 			"M1F1-float32-AFsp.wav 2 ch, 8000 Hz, 32-bit IEEE float",
 			32,
 			nil,
 			46986,
 		},
 		{
-			"fixtures/M1F1-float64-AFsp.wav",
+			fixtureFloat64,
 			"M1F1-float64-AFsp.wav 2 ch, 8000 Hz, 64-bit IEEE float",
 			64,
 			nil,
@@ -448,14 +450,14 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 		},
 		// Stereo test files
 		{
-			"fixtures/stereol.wav",
+			fixtureStereo,
 			"stereol.wav 2 ch, 22050 Hz, 16-bit signed integer",
 			16,
 			nil,
 			58032,
 		},
 		{
-			"fixtures/stereofl.wav",
+			fixtureStereoF32,
 			"stereofl.wav 2 ch, 22050 Hz, 32-bit IEEE float",
 			32,
 			nil,
@@ -465,27 +467,13 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.desc, func(t *testing.T) {
-			path, _ := filepath.Abs(testCase.input)
+			decoder := NewDecoder(openFile(t, testCase.input))
+			buf := &audio.Float32Buffer{Data: make([]float32, 255)}
 
-			file, err := os.Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer file.Close()
+			var samples []float32
 
-			decoder := NewDecoder(file)
-
-			samples := []float32{}
-			floatBuf := make([]float32, 255)
-			buf := &audio.Float32Buffer{Data: floatBuf}
-
-			var (
-				samplesAvailable int
-				numSamples       int
-			)
-
-			for err == nil {
-				numSamples, err = decoder.PCMBuffer(buf)
+			for {
+				numSamples, err := decoder.PCMBuffer(buf)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -494,13 +482,11 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 					break
 				}
 
-				samplesAvailable += numSamples
-
-				samples = append(samples, buf.Data...)
+				samples = append(samples, buf.Data[:numSamples]...)
 			}
 
-			if samplesAvailable != testCase.samplesAvailable {
-				t.Fatalf("expected %d samples available, got %d", testCase.samplesAvailable, samplesAvailable)
+			if len(samples) != testCase.samplesAvailable {
+				t.Fatalf("expected %d samples available, got %d", testCase.samplesAvailable, len(samples))
 			}
 
 			if buf.SourceBitDepth != testCase.bitDepth {
@@ -508,16 +494,10 @@ func TestDecoder_PCMBuffer(t *testing.T) {
 			}
 
 			// allow to test the first samples of the content
-			if testCase.samples != nil {
-				for i, sample := range samples {
-					if i >= len(testCase.samples) {
-						break
-					}
-
-					expected := normalizePCMInt(testCase.samples[i], testCase.bitDepth)
-					if !float32ApproxEqual(sample, expected, 1e-5) {
-						t.Fatalf("Expected %.6f at position %d, but got %.6f", expected, i, sample)
-					}
+			for i, sample := range testCase.samples {
+				expected := normalizePCMInt(sample, testCase.bitDepth)
+				if !float32ApproxEqual(samples[i], expected, 1e-5) {
+					t.Fatalf("Expected %.6f at position %d, but got %.6f", expected, i, samples[i])
 				}
 			}
 		})
@@ -531,7 +511,7 @@ func TestDecoder_Int12MatchesInt16Fixture(t *testing.T) {
 	}
 	defer int12File.Close()
 
-	int16File, err := os.Open("fixtures/M1F1-int16-AFsp.wav")
+	int16File, err := os.Open(fixtureInt16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,8 +544,8 @@ func TestDecoder_UnsupportedCompressedFormats(t *testing.T) {
 		formatCode uint16
 		formatName string
 	}{
-		{path: "fixtures/truspech.wav", formatCode: 34, formatName: "TrueSpeech"},
-		{path: "fixtures/voxware.wav", formatCode: 6172, formatName: "Voxware"},
+		{path: fixtureTrueSpeech, formatCode: 34, formatName: "TrueSpeech"},
+		{path: fixtureVoxware, formatCode: 6172, formatName: "Voxware"},
 	}
 
 	for _, testCase := range testCases {
@@ -627,7 +607,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 		bitDepth    int
 	}{
 		{
-			"fixtures/bass.wav",
+			fixtureBass,
 			"2 ch,  44100 Hz, 'lpcm' 24-bit little-endian signed integer",
 			[]int{
 				0, 0, 110, 103, 63, 58, -2915, -2756, 2330, 2209, 8443, 8009, -1199, -1062,
@@ -641,7 +621,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			24,
 		},
 		{
-			"fixtures/kick-16b441k.wav",
+			fixtureKick16,
 			"2 ch,  44100 Hz, 'lpcm' (0x0000000C) 16-bit little-endian signed integer",
 			kickSamples,
 			15564,
@@ -651,7 +631,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			16,
 		},
 		{
-			"fixtures/kick.wav",
+			fixtureKick,
 			"1 ch,  22050 Hz, 'lpcm' 16-bit little-endian signed integer",
 			[]int{
 				76, 75, 77, 73, 74, 69, 73, 68, 72, 66, 67, 71, 529, 1427, 2243, 2943, 3512, 3953,
@@ -665,7 +645,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 		},
 		// M1F1 AFsp test files
 		{
-			"fixtures/M1F1-uint8-AFsp.wav",
+			fixtureUint8,
 			"2 ch, 8000 Hz, 8-bit unsigned integer",
 			nil,
 			46986,
@@ -675,7 +655,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			8,
 		},
 		{
-			"fixtures/M1F1-int16-AFsp.wav",
+			fixtureInt16,
 			"2 ch, 8000 Hz, 16-bit signed integer",
 			nil,
 			46986,
@@ -685,7 +665,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			16,
 		},
 		{
-			"fixtures/M1F1-int24-AFsp.wav",
+			fixtureInt24,
 			"2 ch, 8000 Hz, 24-bit signed integer",
 			nil,
 			46986,
@@ -695,7 +675,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			24,
 		},
 		{
-			"fixtures/M1F1-int32-AFsp.wav",
+			fixtureInt32,
 			"2 ch, 8000 Hz, 32-bit signed integer",
 			nil,
 			46986,
@@ -705,7 +685,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			32,
 		},
 		{
-			"fixtures/M1F1-float32-AFsp.wav",
+			fixtureFloat32,
 			"2 ch, 8000 Hz, 32-bit IEEE float",
 			nil,
 			46986,
@@ -715,7 +695,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			32,
 		},
 		{
-			"fixtures/M1F1-float64-AFsp.wav",
+			fixtureFloat64,
 			"2 ch, 8000 Hz, 64-bit IEEE float",
 			nil,
 			46986,
@@ -726,7 +706,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 		},
 		// Stereo test files
 		{
-			"fixtures/stereol.wav",
+			fixtureStereo,
 			"2 ch, 22050 Hz, 16-bit signed integer",
 			nil,
 			58032,
@@ -736,7 +716,7 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 			16,
 		},
 		{
-			"fixtures/stereofl.wav",
+			fixtureStereoF32,
 			"2 ch, 22050 Hz, 32-bit IEEE float",
 			nil,
 			58032,
@@ -790,53 +770,34 @@ func TestDecoder_FullPCMBuffer(t *testing.T) {
 	}
 }
 
-func totaledDecoder(d *Decoder) (total int64, err error) {
-	format := &audio.Format{
-		NumChannels: int(d.NumChans),
-		SampleRate:  int(d.SampleRate),
-	}
+func totaledDecoder(dec *Decoder) (int64, error) {
+	buf := &audio.Float32Buffer{Data: make([]float32, 4096), Format: dec.Format()}
 
-	chunkSize := 4096
-	buf := &audio.Float32Buffer{Data: make([]float32, chunkSize), Format: format}
+	var total int64
 
-	var num int
-
-	for err == nil {
-		num, err = d.PCMBuffer(buf)
+	for {
+		num, err := dec.PCMBuffer(buf)
 		if err != nil {
-			break
+			return total, err
 		}
 
-		if num == 0 {
-			break
+		for _, sampleValue := range buf.Data[:num] {
+			total += pcmCode(sampleValue, int(dec.BitDepth))
 		}
 
-		for i, sampleValue := range buf.Data {
-			// the buffer is longer than the data we have, we are done
-			if i == num {
-				break
-			}
-
-			switch int(d.BitDepth) {
-			case 8:
-				total += int64(float32ToPCMUint8(sampleValue))
-			case 16:
-				total += int64(int16(float32ToPCMInt32(sampleValue, 16)))
-			default:
-				total += int64(float32ToPCMInt32(sampleValue, int(d.BitDepth)))
-			}
-		}
-
-		if num != chunkSize {
-			break
+		if num != len(buf.Data) {
+			return total, dec.Err()
 		}
 	}
+}
 
-	if err == nil {
-		err = d.Err()
+// pcmCode returns the integer that stores value at the given bit depth.
+func pcmCode(value float32, bitDepth int) int64 {
+	if bitDepth == 8 {
+		return int64(float32ToPCMUint8(value))
 	}
 
-	return total, err
+	return int64(float32ToPCMInt32(value, bitDepth))
 }
 
 func float32ApproxEqual(value, expected, epsilon float32) bool {
@@ -983,47 +944,27 @@ func TestDecoder_FmtChunkExtensible(t *testing.T) {
 
 func TestEncoder_WriteExtensibleFmtChunk(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "extensible_fmt.wav")
-
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	enc := NewEncoder(out, 48000, 16, 2, wavFormatPCM)
-	enc.FmtChunk = &FmtChunk{
-		FormatTag: wavFormatExtensible,
-		Extensible: &FmtExtensible{
-			ValidBitsPerSample: 16,
-			ChannelMask:        0x3,
-			SubFormat:          makeSubFormatGUID(wavFormatPCM),
-		},
-	}
-
-	if err := enc.Write(&audio.Float32Buffer{
+	fmtChunk := newExtensibleFmtChunk()
+	buf := &audio.Float32Buffer{
 		Format: &audio.Format{NumChannels: 2, SampleRate: 48000},
 		Data:   []float32{0, 0, 0.25, -0.25},
-	}); err != nil {
-		t.Fatalf("write failed: %v", err)
 	}
 
-	if err := enc.Close(); err != nil {
-		t.Fatalf("close failed: %v", err)
-	}
+	encodeFile(t, outPath, buf, func(out io.WriteSeeker) *Encoder {
+		enc := NewEncoder(out, 48000, 16, 2, wavFormatPCM)
+		enc.FmtChunk = fmtChunk
 
-	if err := out.Close(); err != nil {
-		t.Fatalf("file close failed: %v", err)
-	}
+		return enc
+	})
 
-	verify, err := os.Open(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer verify.Close()
+	dec, _ := decodeFile(t, outPath)
+	assertExtensibleFmtChunk(t, dec, fmtChunk.Extensible, wavFormatPCM)
+}
 
-	dec := NewDecoder(verify)
-	if _, err := dec.FullPCMBuffer(); err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
+// assertExtensibleFmtChunk checks that dec read an extensible fmt chunk with
+// the fields of want and the effective format wantFormat.
+func assertExtensibleFmtChunk(t *testing.T, dec *Decoder, want *FmtExtensible, wantFormat uint16) {
+	t.Helper()
 
 	if dec.FmtChunk == nil || dec.FmtChunk.Extensible == nil {
 		t.Fatal("expected extensible fmt chunk after decode")
@@ -1033,105 +974,45 @@ func TestEncoder_WriteExtensibleFmtChunk(t *testing.T) {
 		t.Fatalf("expected format tag 0xFFFE, got %d", dec.FmtChunk.FormatTag)
 	}
 
-	if dec.WavAudioFormat != wavFormatPCM {
-		t.Fatalf("expected effective PCM format, got %d", dec.WavAudioFormat)
+	if dec.WavAudioFormat != wantFormat {
+		t.Fatalf("expected effective format %d, got %d", wantFormat, dec.WavAudioFormat)
 	}
 
-	if dec.FmtChunk.Extensible.ChannelMask != 0x3 {
-		t.Fatalf("expected channel mask 0x3, got 0x%X", dec.FmtChunk.Extensible.ChannelMask)
+	got := dec.FmtChunk.Extensible
+	if got.ValidBitsPerSample != want.ValidBitsPerSample {
+		t.Fatalf("expected valid bits %d, got %d", want.ValidBitsPerSample, got.ValidBitsPerSample)
 	}
 
-	if dec.FmtChunk.Extensible.ValidBitsPerSample != 16 {
-		t.Fatalf("expected valid bits 16, got %d", dec.FmtChunk.Extensible.ValidBitsPerSample)
+	if got.ChannelMask != want.ChannelMask {
+		t.Fatalf("expected channel mask 0x%X, got 0x%X", want.ChannelMask, got.ChannelMask)
+	}
+
+	if got.SubFormat != want.SubFormat {
+		t.Fatalf("expected sub format GUID %x, got %x", want.SubFormat, got.SubFormat)
 	}
 }
 
 func TestFmtChunkExtensibleRoundTripPreservesFields(t *testing.T) {
-	in, err := os.Open("fixtures/M1F1-float32WE-AFsp.wav")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close()
-
-	dec := NewDecoder(in)
-
-	buf, err := dec.FullPCMBuffer()
-	if err != nil {
-		t.Fatalf("decode input failed: %v", err)
-	}
-
+	dec, buf := decodeFile(t, "fixtures/M1F1-float32WE-AFsp.wav")
 	if dec.FmtChunk == nil || dec.FmtChunk.Extensible == nil {
 		t.Fatal("expected source file to include extensible fmt")
 	}
 
 	outPath := filepath.Join(t.TempDir(), "roundtrip_extensible.wav")
 
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encodeFile(t, outPath, buf, func(out io.WriteSeeker) *Encoder {
+		enc := NewEncoder(out, buf.Format.SampleRate, int(dec.BitDepth), buf.Format.NumChannels, int(dec.WavAudioFormat))
+		enc.FmtChunk = dec.FmtChunk.Clone()
 
-	enc := NewEncoder(out, buf.Format.SampleRate, int(dec.BitDepth), buf.Format.NumChannels, int(dec.WavAudioFormat))
+		return enc
+	})
 
-	enc.FmtChunk = dec.FmtChunk.Clone()
-	if err := enc.Write(buf); err != nil {
-		t.Fatalf("encode failed: %v", err)
-	}
-
-	if err := enc.Close(); err != nil {
-		t.Fatalf("close failed: %v", err)
-	}
-
-	if err := out.Close(); err != nil {
-		t.Fatalf("file close failed: %v", err)
-	}
-
-	verify, err := os.Open(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer verify.Close()
-
-	dec2 := NewDecoder(verify)
-	if _, err := dec2.FullPCMBuffer(); err != nil {
-		t.Fatalf("decode roundtrip failed: %v", err)
-	}
-
-	if dec2.FmtChunk == nil || dec2.FmtChunk.Extensible == nil {
-		t.Fatal("expected extensible fmt after roundtrip")
-	}
-
-	if dec2.FmtChunk.FormatTag != wavFormatExtensible {
-		t.Fatalf("expected roundtrip extensible format tag, got %d", dec2.FmtChunk.FormatTag)
-	}
-
-	if dec2.WavAudioFormat != dec.WavAudioFormat {
-		t.Fatalf("expected effective format %d, got %d", dec.WavAudioFormat, dec2.WavAudioFormat)
-	}
-
-	if dec2.FmtChunk.Extensible.ValidBitsPerSample != dec.FmtChunk.Extensible.ValidBitsPerSample {
-		t.Fatalf(
-			"valid bits changed: expected %d got %d",
-			dec.FmtChunk.Extensible.ValidBitsPerSample,
-			dec2.FmtChunk.Extensible.ValidBitsPerSample,
-		)
-	}
-
-	if dec2.FmtChunk.Extensible.ChannelMask != dec.FmtChunk.Extensible.ChannelMask {
-		t.Fatalf(
-			"channel mask changed: expected 0x%X got 0x%X",
-			dec.FmtChunk.Extensible.ChannelMask,
-			dec2.FmtChunk.Extensible.ChannelMask,
-		)
-	}
-
-	if dec2.FmtChunk.Extensible.SubFormat != dec.FmtChunk.Extensible.SubFormat {
-		t.Fatal("sub format GUID changed on roundtrip")
-	}
+	roundTripped, _ := decodeFile(t, outPath)
+	assertExtensibleFmtChunk(t, roundTripped, dec.FmtChunk.Extensible, dec.WavAudioFormat)
 }
 
 func TestDecoder_SampleBitDepth(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1146,7 +1027,7 @@ func TestDecoder_SampleBitDepth(t *testing.T) {
 }
 
 func TestDecoder_EOF(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1160,7 +1041,7 @@ func TestDecoder_EOF(t *testing.T) {
 }
 
 func TestDecoder_Format(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1193,7 +1074,7 @@ func TestDecoder_Duration_NilDecoder(t *testing.T) {
 }
 
 func TestDecoder_String(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1209,7 +1090,7 @@ func TestDecoder_String(t *testing.T) {
 }
 
 func TestDecoder_NextChunk(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1229,7 +1110,7 @@ func TestDecoder_NextChunk(t *testing.T) {
 }
 
 func TestDecoder_PCMBuffer_NilBuffer(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1269,7 +1150,7 @@ func TestDecoder_ReadMetadata_CalledTwice(t *testing.T) {
 }
 
 func TestDecoder_ReadMetadata_FileWithoutMetadata(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1284,7 +1165,7 @@ func TestDecoder_ReadMetadata_FileWithoutMetadata(t *testing.T) {
 }
 
 func TestDecoder_FullPCMBuffer_NilPCMChunk(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1302,7 +1183,7 @@ func TestDecoder_FullPCMBuffer_NilPCMChunk(t *testing.T) {
 }
 
 func TestDecoder_WasPCMAccessed(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1332,8 +1213,15 @@ func TestDecoder_InvalidFileHeader(t *testing.T) {
 	defer os.Remove(file.Name())
 	defer file.Close()
 
-	file.WriteString("NOT_RIFF_HEADER_DATA")
-	file.Seek(0, 0)
+	_, err = file.WriteString("NOT_RIFF_HEADER_DATA")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = file.Seek(0, io.SeekStart)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	d := NewDecoder(file)
 
@@ -1343,7 +1231,7 @@ func TestDecoder_InvalidFileHeader(t *testing.T) {
 }
 
 func TestDecoder_Err_ReturnsNilInitially(t *testing.T) {
-	file, err := os.Open("fixtures/kick.wav")
+	file, err := os.Open(fixtureKick)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1361,70 +1249,25 @@ func TestDecoder_G711RoundTrip(t *testing.T) {
 		input  string
 		format uint16
 	}{
-		{"fixtures/M1F1-Alaw-AFsp.wav", 6},
-		{"fixtures/M1F1-mulaw-AFsp.wav", 7},
+		{fixtureALaw, 6},
+		{fixtureMuLaw, 7},
 	}
-
-	os.Mkdir("testOutput", 0o777)
 
 	for _, testCase := range testCases {
 		t.Run(filepath.Base(testCase.input), func(t *testing.T) {
-			in, err := os.Open(testCase.input)
-			if err != nil {
-				t.Fatal(err)
+			dec, buf := decodeFile(t, testCase.input)
+			if dec.WavAudioFormat != testCase.format {
+				t.Fatalf("expected format %d, got %d", testCase.format, dec.WavAudioFormat)
 			}
 
-			dec := NewDecoder(in)
+			outPath := filepath.Join(t.TempDir(), filepath.Base(testCase.input))
 
-			buf, err := dec.FullPCMBuffer()
-			if err != nil {
-				t.Fatalf("decode failed: %v", err)
-			}
+			encodeFile(t, outPath, buf, func(out io.WriteSeeker) *Encoder {
+				return NewEncoder(out, buf.Format.SampleRate, int(dec.BitDepth), buf.Format.NumChannels, int(dec.WavAudioFormat))
+			})
 
-			in.Close()
-
-			outPath := filepath.Join("testOutput", filepath.Base(testCase.input))
-
-			out, err := os.Create(outPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			enc := NewEncoder(out, buf.Format.SampleRate, int(dec.BitDepth), buf.Format.NumChannels, int(dec.WavAudioFormat))
-			if err := enc.Write(buf); err != nil {
-				t.Fatal(err)
-			}
-
-			if err := enc.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			out.Close()
-
-			defer os.Remove(outPath)
-
-			verify, err := os.Open(outPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer verify.Close()
-
-			dec2 := NewDecoder(verify)
-
-			buf2, err := dec2.FullPCMBuffer()
-			if err != nil {
-				t.Fatalf("re-decode failed: %v", err)
-			}
-
-			if len(buf.Data) != len(buf2.Data) {
-				t.Fatalf("sample count mismatch: %d vs %d", len(buf.Data), len(buf2.Data))
-			}
-
-			for i := range buf.Data {
-				if !float32ApproxEqual(buf.Data[i], buf2.Data[i], 1e-5) {
-					t.Fatalf("sample %d mismatch: %f vs %f", i, buf.Data[i], buf2.Data[i])
-				}
-			}
+			_, buf2 := decodeFile(t, outPath)
+			assertFloat32SlicesClose(t, buf2.Data, buf.Data, 1e-5)
 		})
 	}
 }

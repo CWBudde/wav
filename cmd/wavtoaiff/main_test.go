@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cwbudde/wav"
 	"github.com/go-audio/audio"
 )
+
+const pathFlag = "-path"
 
 var errNoUser = errors.New("no user")
 
@@ -146,7 +149,7 @@ func TestRunErrors(t *testing.T) {
 	})
 
 	t.Run("invalid path", func(t *testing.T) {
-		err := run([]string{"-path", filepath.Join(t.TempDir(), "missing.wav")}, user.Current, &bytes.Buffer{})
+		err := run([]string{pathFlag, filepath.Join(t.TempDir(), "missing.wav")}, user.Current, &bytes.Buffer{})
 		if err == nil || !strings.Contains(err.Error(), "invalid path") {
 			t.Fatalf("expected invalid path error, got %v", err)
 		}
@@ -162,7 +165,7 @@ func TestRunErrors(t *testing.T) {
 			t.Fatalf("write file: %v", err)
 		}
 
-		err = run([]string{"-path", inPath}, user.Current, &bytes.Buffer{})
+		err = run([]string{pathFlag, inPath}, user.Current, &bytes.Buffer{})
 		if err == nil || !strings.Contains(err.Error(), "invalid WAV file") {
 			t.Fatalf("expected invalid WAV file error, got %v", err)
 		}
@@ -185,7 +188,7 @@ func TestRunConvertsFile(t *testing.T) {
 
 	var out bytes.Buffer
 
-	err = run([]string{"-path", inPath}, user.Current, &out)
+	err = run([]string{pathFlag, inPath}, user.Current, &out)
 	if err != nil {
 		t.Fatalf("run convert failed: %v", err)
 	}
@@ -222,7 +225,7 @@ func TestRunHomeExpansion(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := run([]string{"-path", "~/kick.wav"}, fakeUser, &out); err != nil {
+	if err := run([]string{pathFlag, "~/kick.wav"}, fakeUser, &out); err != nil {
 		t.Fatalf("run with home expansion failed: %v", err)
 	}
 
@@ -237,7 +240,7 @@ func TestRunUserResolutionError(t *testing.T) {
 		return nil, errNoUser
 	}
 
-	err := run([]string{"-path", "/some/file.wav"}, failUser, &bytes.Buffer{})
+	err := run([]string{pathFlag, "/some/file.wav"}, failUser, &bytes.Buffer{})
 	if !errors.Is(err, errResolveHomeDir) {
 		t.Fatalf("expected errResolveHomeDir, got %v", err)
 	}
@@ -247,5 +250,24 @@ func TestRunFlagParseError(t *testing.T) {
 	err := run([]string{"-unknown-flag"}, user.Current, &bytes.Buffer{})
 	if err == nil {
 		t.Fatal("expected error for unknown flag")
+	}
+}
+
+func TestRunReportsDecodeError(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "fixtures", "voxware.wav"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+
+	inPath := filepath.Join(t.TempDir(), "voxware.wav")
+
+	err = os.WriteFile(inPath, data, 0o600)
+	if err != nil {
+		t.Fatalf("write temp input: %v", err)
+	}
+
+	err = run([]string{pathFlag, inPath}, user.Current, &bytes.Buffer{})
+	if !errors.Is(err, wav.ErrUnsupportedCompressedFormat) {
+		t.Fatalf("expected ErrUnsupportedCompressedFormat, got %v", err)
 	}
 }

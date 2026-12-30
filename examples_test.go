@@ -2,20 +2,19 @@ package wav
 
 import (
 	"fmt"
-	"log"
 	"os"
 )
 
 func ExampleDecoder_Duration() {
 	file, err := os.Open("fixtures/kick.wav")
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer file.Close()
 
 	dur, err := NewDecoder(file).Duration()
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 
 	fmt.Printf("%s duration: %s\n", file.Name(), dur)
@@ -25,7 +24,7 @@ func ExampleDecoder_Duration() {
 func ExampleDecoder_IsValidFile() {
 	file, err := os.Open("fixtures/kick.wav")
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer file.Close()
 
@@ -94,7 +93,7 @@ func ExampleEncoder_Write() {
 func ExampleDecoder_ReadMetadata() {
 	file, err := os.Open("fixtures/listinfo.wav")
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer file.Close()
 
@@ -102,7 +101,7 @@ func ExampleDecoder_ReadMetadata() {
 	decoder.ReadMetadata()
 
 	if err := decoder.Err(); err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 
 	if decoder.Metadata == nil {

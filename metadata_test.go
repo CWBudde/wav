@@ -1,7 +1,6 @@
 package wav
 
 import (
-	"os"
 	"path"
 	"reflect"
 	"testing"
@@ -19,7 +18,7 @@ func TestDecoder_ReadMetadata(t *testing.T) {
 				TrackNbr: "42", CreationDate: "2017", Genre: "genre", Comments: "my comment",
 			},
 		},
-		{in: "fixtures/kick.wav", metadata: nil},
+		{in: fixtureKick, metadata: nil},
 		{in: "fixtures/flloop.wav", metadata: &Metadata{
 			Software: "FL Studio (beta)",
 			CuePoints: []*CuePoint{
@@ -131,43 +130,36 @@ func TestDecoder_ReadMetadata(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(path.Base(testCase.in), func(t *testing.T) {
-			file, err := os.Open(testCase.in)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			decoder := NewDecoder(file)
-			decoder.ReadMetadata()
-
-			if err = decoder.Err(); err != nil {
-				t.Fatal(err)
-			}
+			decoder := readMetadataFile(t, testCase.in)
 
 			if testCase.metadata != nil {
-				if testCase.metadata.SamplerInfo != nil {
-					if !reflect.DeepEqual(testCase.metadata.SamplerInfo, decoder.Metadata.SamplerInfo) {
-						t.Fatalf("Expected sampler info\n%#v to equal\n%#v\n", decoder.Metadata.SamplerInfo, testCase.metadata.SamplerInfo)
-					}
-				}
-
-				if testCase.metadata.CuePoints != nil {
-					if !reflect.DeepEqual(testCase.metadata.CuePoints, decoder.Metadata.CuePoints) {
-						for i, c := range decoder.Metadata.CuePoints {
-							if !reflect.DeepEqual(c, testCase.metadata.CuePoints[i]) {
-								t.Errorf("[%d] expected %#v got %#v", i, testCase.metadata.CuePoints[i], c)
-							}
-						}
-
-						t.Errorf("Expected cue points\n%#v to equal\n%#v\n", decoder.Metadata.CuePoints, testCase.metadata.CuePoints)
-					}
-				}
-
-				if !reflect.DeepEqual(testCase.metadata, decoder.Metadata) {
-					t.Fatalf("Expected\n%#v\n to equal\n%#v\n", decoder.Metadata, testCase.metadata)
-				}
+				assertMetadata(t, decoder.Metadata, testCase.metadata)
 			}
-
-			file.Close()
 		})
 	}
+}
+
+func assertMetadata(t *testing.T, got, want *Metadata) {
+	t.Helper()
+
+	if reflect.DeepEqual(got, want) {
+		return
+	}
+
+	if got == nil {
+		t.Fatalf("Expected metadata, got nil, want\n%#v\n", want)
+	}
+
+	// Print what the pointers refer to, since %#v shows only their addresses.
+	if !reflect.DeepEqual(got.SamplerInfo, want.SamplerInfo) {
+		t.Errorf("Expected sampler info\n%#v to equal\n%#v\n", got.SamplerInfo, want.SamplerInfo)
+	}
+
+	for i := range min(len(got.CuePoints), len(want.CuePoints)) {
+		if !reflect.DeepEqual(got.CuePoints[i], want.CuePoints[i]) {
+			t.Errorf("[%d] expected %#v got %#v", i, want.CuePoints[i], got.CuePoints[i])
+		}
+	}
+
+	t.Fatalf("Expected\n%#v\n to equal\n%#v\n", got, want)
 }

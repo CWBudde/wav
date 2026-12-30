@@ -1,6 +1,7 @@
 package wav
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,13 +39,9 @@ func TestDecoder_ReadMetadata_BWFBroadcastChunk(t *testing.T) {
 func TestBroadcastAndCartMetadataRoundTrip(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "bext_cart_roundtrip.wav")
 
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatalf("create output: %v", err)
-	}
-
 	bextReserved := make([]byte, bextReservedLen)
 	copy(bextReserved, []byte{0xaa, 0xbb, 0xcc})
+
 	cartReserved := make([]byte, cartReservedLen)
 	copy(cartReserved, []byte{0x10, 0x20, 0x30})
 
@@ -88,80 +85,42 @@ func TestBroadcastAndCartMetadataRoundTrip(t *testing.T) {
 		TagText:            "tag payload",
 	}
 
-	enc := NewEncoder(out, 48000, 16, 1, wavFormatPCM)
-	enc.Metadata = &Metadata{
-		BroadcastExtension: expectedBext,
-		Cart:               expectedCart,
-	}
 	buf := &audio.Float32Buffer{
 		Format: &audio.Format{NumChannels: 1, SampleRate: 48000},
 		Data:   []float32{0, 0.25, -0.25},
 	}
 
-	err = enc.Write(buf)
-	if err != nil {
-		t.Fatalf("encode data: %v", err)
-	}
+	encodeFile(t, outPath, buf, func(out io.WriteSeeker) *Encoder {
+		enc := NewEncoder(out, 48000, 16, 1, wavFormatPCM)
+		enc.Metadata = &Metadata{
+			BroadcastExtension: expectedBext,
+			Cart:               expectedCart,
+		}
 
-	err = enc.Close()
-	if err != nil {
-		t.Fatalf("close encoder: %v", err)
-	}
+		return enc
+	})
 
-	err = out.Close()
-	if err != nil {
-		t.Fatalf("close file: %v", err)
-	}
-
-	data, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatalf("read output: %v", err)
-	}
-
-	chunks, err := parseWavChunks(data)
+	chunks, err := parseWavChunksFromFile(outPath)
 	if err != nil {
 		t.Fatalf("parse chunks: %v", err)
 	}
 
-	if ch, _ := findChunk(chunks, "bext"); ch == nil {
-		t.Fatal("missing bext chunk in encoded file")
+	for _, id := range []string{"bext", "cart"} {
+		if ch, _ := findChunk(chunks, id); ch == nil {
+			t.Fatalf("missing %s chunk in encoded file", id)
+		}
 	}
 
-	if ch, _ := findChunk(chunks, "cart"); ch == nil {
-		t.Fatal("missing cart chunk in encoded file")
-	}
-
-	in, err := os.Open(outPath)
-	if err != nil {
-		t.Fatalf("open roundtrip: %v", err)
-	}
-	defer in.Close()
-
-	dec := NewDecoder(in)
-	dec.ReadMetadata()
-
-	err = dec.Err()
-	if err != nil {
-		t.Fatalf("read metadata: %v", err)
-	}
-
-	if dec.Metadata == nil {
+	metadata := readMetadataFile(t, outPath).Metadata
+	if metadata == nil {
 		t.Fatal("metadata is nil")
 	}
 
-	if dec.Metadata.BroadcastExtension == nil {
-		t.Fatal("broadcast extension metadata is nil")
+	if !reflect.DeepEqual(metadata.BroadcastExtension, expectedBext) {
+		t.Fatalf("bext mismatch:\n got: %#v\nwant: %#v", metadata.BroadcastExtension, expectedBext)
 	}
 
-	if dec.Metadata.Cart == nil {
-		t.Fatal("cart metadata is nil")
-	}
-
-	if !reflect.DeepEqual(dec.Metadata.BroadcastExtension, expectedBext) {
-		t.Fatalf("bext mismatch:\n got: %#v\nwant: %#v", dec.Metadata.BroadcastExtension, expectedBext)
-	}
-
-	if !reflect.DeepEqual(dec.Metadata.Cart, expectedCart) {
-		t.Fatalf("cart mismatch:\n got: %#v\nwant: %#v", dec.Metadata.Cart, expectedCart)
+	if !reflect.DeepEqual(metadata.Cart, expectedCart) {
+		t.Fatalf("cart mismatch:\n got: %#v\nwant: %#v", metadata.Cart, expectedCart)
 	}
 }

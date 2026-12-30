@@ -12,6 +12,7 @@ import (
 	"github.com/go-audio/riff"
 )
 
+//nolint:gochecknoglobals // Go has no constant arrays, and these are exported API.
 var (
 	// CIDList is the chunk ID for a LIST chunk.
 	CIDList = [4]byte{'L', 'I', 'S', 'T'}
@@ -27,7 +28,9 @@ var (
 	CIDBext = [4]byte{'b', 'e', 'x', 't'}
 	// CIDCart is the chunk ID for the cart chunk.
 	CIDCart = [4]byte{'c', 'a', 'r', 't'}
+)
 
+var (
 	// ErrPCMDataNotFound is returned when PCM data chunk is not found.
 	ErrPCMDataNotFound = errors.New("PCM data not found")
 	// ErrDurationNilPointer is returned when calculating duration on a nil decoder.
@@ -381,7 +384,7 @@ func (d *Decoder) FullPCMBuffer() (*audio.Float32Buffer, error) {
 }
 
 // PCMBuffer populates the passed PCM buffer.
-func (d *Decoder) PCMBuffer(buf *audio.Float32Buffer) (n int, err error) {
+func (d *Decoder) PCMBuffer(buf *audio.Float32Buffer) (int, error) {
 	if buf == nil {
 		return 0, nil
 	}
@@ -397,10 +400,7 @@ func (d *Decoder) PCMBuffer(buf *audio.Float32Buffer) (n int, err error) {
 		return 0, ErrPCMChunkNotFound
 	}
 
-	format := buf.Format
-	if format == nil || format.NumChannels != int(d.NumChans) || format.SampleRate != int(d.SampleRate) {
-		format = &audio.Format{NumChannels: int(d.NumChans), SampleRate: int(d.SampleRate)}
-	}
+	format := d.matchFormat(buf.Format)
 
 	buf.SourceBitDepth = int(d.BitDepth)
 
@@ -412,18 +412,27 @@ func (d *Decoder) PCMBuffer(buf *audio.Float32Buffer) (n int, err error) {
 		buf.SourceBitDepth = 16
 		buf.Format = format
 
-		n, err := d.gsmDec.decodeToBuffer(d.PCMChunk.R, buf.Data)
-		if err != nil {
-			return n, err
-		}
-
-		return n, nil
+		return d.gsmDec.decodeToBuffer(d.PCMChunk.R, buf.Data)
 	}
 
 	if isUnsupportedCompressedFormat(d.WavAudioFormat) {
 		return 0, unsupportedCompressedFormatError(d.WavAudioFormat)
 	}
 
+	return d.readPCMBlock(buf, format)
+}
+
+// matchFormat returns format if it describes the stream, or a new one that does.
+func (d *Decoder) matchFormat(format *audio.Format) *audio.Format {
+	if format == nil || format.NumChannels != int(d.NumChans) || format.SampleRate != int(d.SampleRate) {
+		return &audio.Format{NumChannels: int(d.NumChans), SampleRate: int(d.SampleRate)}
+	}
+
+	return format
+}
+
+// readPCMBlock fills buf with the next uncompressed or companded samples.
+func (d *Decoder) readPCMBlock(buf *audio.Float32Buffer, format *audio.Format) (int, error) {
 	decodeBlock, err := sampleDecodeBlockFunc(int(d.BitDepth), d.WavAudioFormat)
 	if err != nil {
 		return 0, fmt.Errorf("could not get sample decode func %w", err)
@@ -439,19 +448,19 @@ func (d *Decoder) PCMBuffer(buf *audio.Float32Buffer) (n int, err error) {
 
 	tmpBuf := d.pcmScratch[:size]
 	read, readErr := io.ReadFull(d.PCMChunk.R, tmpBuf)
-	n = read / bPerSample
-	decodeBlock(buf.Data[:n], tmpBuf[:n*bPerSample])
+	numSamples := read / bPerSample
+	decodeBlock(buf.Data[:numSamples], tmpBuf[:numSamples*bPerSample])
 
 	buf.Format = format
 
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return n, fmt.Errorf("failed to read PCM data: %w", readErr)
+		return numSamples, fmt.Errorf("failed to read PCM data: %w", readErr)
 	}
 
 	// As with the sample reader, ignore an incomplete trailing sample in
 	// padded legacy files. ReadFull prevents short underlying reads from
 	// being mistaken for trailing padding inside the stream.
-	return n, nil
+	return numSamples, nil
 }
 
 // Format returns the audio format of the decoded content.
@@ -717,34 +726,22 @@ func decodeWavHeaderChunk(chunk *riff.Chunk, parser *riff.Parser) (*FmtChunk, er
 
 	fmtChunk := &FmtChunk{}
 
-	err := chunk.ReadLE(&fmtChunk.FormatTag)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read wav format: %w", err)
+	fields := []struct {
+		name string
+		dst  any
+	}{
+		{"wav format", &fmtChunk.FormatTag},
+		{"channels", &fmtChunk.NumChannels},
+		{"sample rate", &fmtChunk.SampleRate},
+		{"avg bytes/sec", &fmtChunk.AvgBytesPerSec},
+		{"block align", &fmtChunk.BlockAlign},
+		{"bit depth", &fmtChunk.BitsPerSample},
 	}
-
-	err = chunk.ReadLE(&fmtChunk.NumChannels)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read channels: %w", err)
-	}
-
-	err = chunk.ReadLE(&fmtChunk.SampleRate)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read sample rate: %w", err)
-	}
-
-	err = chunk.ReadLE(&fmtChunk.AvgBytesPerSec)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read avg bytes/sec: %w", err)
-	}
-
-	err = chunk.ReadLE(&fmtChunk.BlockAlign)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read block align: %w", err)
-	}
-
-	err = chunk.ReadLE(&fmtChunk.BitsPerSample)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read bit depth: %w", err)
+	for _, field := range fields {
+		err := chunk.ReadLE(field.dst)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", field.name, err)
+		}
 	}
 
 	parser.NumChannels = fmtChunk.NumChannels
@@ -758,25 +755,40 @@ func decodeWavHeaderChunk(chunk *riff.Chunk, parser *riff.Parser) (*FmtChunk, er
 		return fmtChunk, nil
 	}
 
+	err := readFmtExtension(chunk, fmtChunk)
+	if err != nil {
+		return nil, err
+	}
+
+	if fmtChunk.Extensible != nil {
+		parser.WavAudioFormat = fmtChunk.EffectiveFormatTag()
+	}
+
+	chunk.Drain()
+
+	return fmtChunk, nil
+}
+
+// readFmtExtension reads the bytes that follow the 16 basic fmt fields and
+// parses them when they hold WAVE_FORMAT_EXTENSIBLE data.
+func readFmtExtension(chunk *riff.Chunk, fmtChunk *FmtChunk) error {
 	var extraSize uint16
 
-	err = chunk.ReadLE(&extraSize)
+	err := chunk.ReadLE(&extraSize)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read fmt extension size: %w", err)
+		return fmt.Errorf("failed to read fmt extension size: %w", err)
 	}
 
 	fmtChunk.ExtraData = make([]byte, extraSize)
 	if extraSize > 0 {
 		err := chunk.ReadLE(&fmtChunk.ExtraData)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read fmt extension data: %w", err)
+			return fmt.Errorf("failed to read fmt extension data: %w", err)
 		}
 	}
 
 	if fmtChunk.FormatTag != wavFormatExtensible || extraSize < 22 {
-		chunk.Drain()
-
-		return fmtChunk, nil
+		return nil
 	}
 
 	ext := &FmtExtensible{}
@@ -789,11 +801,8 @@ func decodeWavHeaderChunk(chunk *riff.Chunk, parser *riff.Parser) (*FmtChunk, er
 	}
 
 	fmtChunk.Extensible = ext
-	parser.WavAudioFormat = fmtChunk.EffectiveFormatTag()
 
-	chunk.Drain()
-
-	return fmtChunk, nil
+	return nil
 }
 
 func (d *Decoder) captureUnknownChunk(chunk *riff.Chunk, beforeData bool) {
@@ -884,74 +893,30 @@ func sampleDecodeFunc(bitsPerSample int) (func(io.Reader, []byte) (int, error), 
 	}
 }
 
+type float32SampleReader = func(io.Reader, []byte) (float32, error)
+
 // sampleDecodeFloat32Func returns a function that can be used to convert
 // a byte range into a float32 value. Integer PCM is normalized; IEEE floats
 // retain their amplitude and are converted only when narrowing from float64.
-func sampleDecodeFloat32Func(bitsPerSample int, wavFormat uint16) (func(io.Reader, []byte) (float32, error), error) {
-	if wavFormat == wavFormatIEEEFloat {
-		switch bitsPerSample {
-		case 32:
-			return func(r io.Reader, buf []byte) (float32, error) {
-				_, err := r.Read(buf[:4])
-				if err != nil {
-					return 0, fmt.Errorf("failed to read 32-bit float sample: %w", err)
-				}
-
-				value := math.Float32frombits(binary.LittleEndian.Uint32(buf[:4]))
-
-				return value, nil
-			}, nil
-		case 64:
-			return func(r io.Reader, buf []byte) (float32, error) {
-				_, err := r.Read(buf[:8])
-				if err != nil {
-					return 0, fmt.Errorf("failed to read 64-bit float sample: %w", err)
-				}
-
-				value := math.Float64frombits(binary.LittleEndian.Uint64(buf[:8]))
-
-				return float32(value), nil
-			}, nil
-		default:
-			return nil, fmt.Errorf("%w: %d", errUnhandledFloatBitDepth, bitsPerSample)
-		}
-	}
-
-	if wavFormat == wavFormatALaw {
+func sampleDecodeFloat32Func(bitsPerSample int, wavFormat uint16) (float32SampleReader, error) {
+	switch {
+	case wavFormat == wavFormatIEEEFloat:
+		return floatSampleDecodeFunc(bitsPerSample)
+	case wavFormat == wavFormatALaw:
 		if bitsPerSample != 8 {
 			return nil, fmt.Errorf("%w: %d", errUnsupportedALawBitDepth, bitsPerSample)
 		}
 
-		return func(r io.Reader, buf []byte) (float32, error) {
-			_, err := r.Read(buf[:1])
-			if err != nil {
-				return 0, fmt.Errorf("failed to read A-law sample: %w", err)
-			}
-
-			return normalizePCMInt(int(decodeALawSample(buf[0])), 16), nil
-		}, nil
-	}
-
-	if wavFormat == wavFormatMuLaw {
+		return compandedSampleDecodeFunc("A-law", decodeALawSample), nil
+	case wavFormat == wavFormatMuLaw:
 		if bitsPerSample != 8 {
 			return nil, fmt.Errorf("%w: %d", errUnsupportedMuLawBitDepth, bitsPerSample)
 		}
 
-		return func(r io.Reader, buf []byte) (float32, error) {
-			_, err := r.Read(buf[:1])
-			if err != nil {
-				return 0, fmt.Errorf("failed to read mu-law sample: %w", err)
-			}
-
-			return normalizePCMInt(int(decodeMuLawSample(buf[0])), 16), nil
-		}, nil
-	}
-
-	if isUnsupportedCompressedFormat(wavFormat) {
+		return compandedSampleDecodeFunc("mu-law", decodeMuLawSample), nil
+	case isUnsupportedCompressedFormat(wavFormat):
 		return nil, unsupportedCompressedFormatError(wavFormat)
-	}
-
-	if wavFormat != wavFormatPCM {
+	case wavFormat != wavFormatPCM:
 		return nil, fmt.Errorf("%w: %d", errUnsupportedWavFormat, wavFormat)
 	}
 
@@ -970,4 +935,40 @@ func sampleDecodeFloat32Func(bitsPerSample int, wavFormat uint16) (func(io.Reade
 
 		return normalizePCMInt(value, storageBitsPerSample), nil
 	}, nil
+}
+
+func floatSampleDecodeFunc(bitsPerSample int) (float32SampleReader, error) {
+	switch bitsPerSample {
+	case 32:
+		return func(r io.Reader, buf []byte) (float32, error) {
+			_, err := r.Read(buf[:4])
+			if err != nil {
+				return 0, fmt.Errorf("failed to read 32-bit float sample: %w", err)
+			}
+
+			return math.Float32frombits(binary.LittleEndian.Uint32(buf[:4])), nil
+		}, nil
+	case 64:
+		return func(r io.Reader, buf []byte) (float32, error) {
+			_, err := r.Read(buf[:8])
+			if err != nil {
+				return 0, fmt.Errorf("failed to read 64-bit float sample: %w", err)
+			}
+
+			return float32(math.Float64frombits(binary.LittleEndian.Uint64(buf[:8]))), nil
+		}, nil
+	default:
+		return nil, fmt.Errorf("%w: %d", errUnhandledFloatBitDepth, bitsPerSample)
+	}
+}
+
+func compandedSampleDecodeFunc(name string, decode func(byte) int16) float32SampleReader {
+	return func(r io.Reader, buf []byte) (float32, error) {
+		_, err := r.Read(buf[:1])
+		if err != nil {
+			return 0, fmt.Errorf("failed to read %s sample: %w", name, err)
+		}
+
+		return normalizePCMInt(int(decode(buf[0])), 16), nil
+	}
 }

@@ -22,15 +22,16 @@ var (
 )
 
 // Lookup tables from the GSM 06.10 specification.
-
-// Table 4.3b - LTP gain quantizer levels.
-var gsmQLB = [4]int16{3277, 11469, 21299, 32767}
-
-// Table 4.6 - Normalized direct mantissa used in APCM inverse quantization.
-var gsmFAC = [8]int16{18431, 20479, 22527, 24575, 26623, 28671, 30719, 32767}
-
-// LAR decoding constants per coefficient (Table 4.1 / 4.2).
+//
+//nolint:gochecknoglobals // lookup tables; Go has no constant arrays.
 var (
+	// Table 4.3b - LTP gain quantizer levels.
+	gsmQLB = [4]int16{3277, 11469, 21299, 32767}
+
+	// Table 4.6 - Normalized direct mantissa used in APCM inverse quantization.
+	gsmFAC = [8]int16{18431, 20479, 22527, 24575, 26623, 28671, 30719, 32767}
+
+	// LAR decoding constants per coefficient (Table 4.1 / 4.2).
 	gsmB    = [8]int16{0, 0, 2048, -2560, 94, -1792, -341, -1144}              // B * 2
 	gsmMIC  = [8]int16{-32, -32, -16, -16, -8, -8, -4, -4}                     // MIC
 	gsmINVA = [8]int16{13107, 13107, 13107, 13107, 19223, 17476, 31454, 29708} // 1/A
@@ -422,31 +423,24 @@ func decodeLAR(larEncoded [8]int16) [8]int16 {
 }
 
 func larToRp(larParams *[8]int16) {
-	for coeffIdx := range 8 {
-		absValue := larParams[coeffIdx]
-		if absValue < 0 {
-			if absValue == -32768 {
-				absValue = 32767
-			} else {
-				absValue = -absValue
-			}
-
-			if absValue < 11059 {
-				larParams[coeffIdx] = -(absValue << 1)
-			} else if absValue < 20070 {
-				larParams[coeffIdx] = -(absValue + 11059)
-			} else {
-				larParams[coeffIdx] = -gsmAdd(sasr(absValue, 2), 26112)
-			}
-		} else {
-			if absValue < 11059 {
-				larParams[coeffIdx] = absValue << 1
-			} else if absValue < 20070 {
-				larParams[coeffIdx] = absValue + 11059
-			} else {
-				larParams[coeffIdx] = gsmAdd(sasr(absValue, 2), 26112)
-			}
+	for coeffIdx, value := range larParams {
+		magnitude := larMagnitudeToRp(gsmAbs(value))
+		if value < 0 {
+			magnitude = -magnitude
 		}
+
+		larParams[coeffIdx] = magnitude
+	}
+}
+
+func larMagnitudeToRp(magnitude int16) int16 {
+	switch {
+	case magnitude < 11059:
+		return magnitude << 1
+	case magnitude < 20070:
+		return magnitude + 11059
+	default:
+		return gsmAdd(sasr(magnitude, 2), 26112)
 	}
 }
 
@@ -654,64 +648,30 @@ func (g *gsmDecoder) trimToFactSamples(samples []float32, factSamples int) []flo
 }
 
 // decodeToBuffer fills out with decoded float32 samples for streaming PCMBuffer use.
-func (g *gsmDecoder) decodeToBuffer(r io.Reader, out []float32) (int, error) {
-	numRead := 0
-
+func (g *gsmDecoder) decodeToBuffer(reader io.Reader, out []float32) (int, error) {
 	// Drain leftover from previous block first.
-	if g.leftoverPos < len(g.leftover) {
-		avail := len(g.leftover) - g.leftoverPos
-
-		want := len(out)
-		if avail > want {
-			avail = want
-		}
-
-		// Check factSamples limit.
-		if g.factSamples > 0 && g.delivered+avail > g.factSamples {
-			avail = g.factSamples - g.delivered
-		}
-
-		if avail <= 0 {
-			return 0, nil
-		}
-
-		copy(out[:avail], g.leftover[g.leftoverPos:g.leftoverPos+avail])
-		g.leftoverPos += avail
-		g.delivered += avail
-		numRead += avail
-
-		if g.leftoverPos >= len(g.leftover) {
-			g.leftover = nil
-			g.leftoverPos = 0
-		}
-	}
-
+	numRead := g.drainLeftover(out)
 	block := make([]byte, gsmBlockSize)
 
-	var (
-		err       error
-		readErr   error
-		bytesRead int
-	)
-
 	for numRead < len(out) {
-		// Check factSamples limit.
-		if g.factSamples > 0 && g.delivered >= g.factSamples {
+		blockSamples := g.limitToFactSamples(gsmSamplesPerBlock)
+		if blockSamples <= 0 {
 			break
 		}
 
-		bytesRead, readErr = io.ReadFull(r, block)
-		if bytesRead == 0 || (errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF)) && bytesRead == 0 {
+		_, err := io.ReadFull(reader, block)
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			// A missing or incomplete block ends the stream.
 			break
 		}
 
-		if bytesRead < gsmBlockSize {
-			break
+		if err != nil {
+			return numRead, fmt.Errorf("failed to read GSM block: %w", err)
 		}
 
-		samples, decErr := g.decodeBlock(block)
-		if decErr != nil {
-			return numRead, decErr
+		samples, err := g.decodeBlock(block)
+		if err != nil {
+			return numRead, err
 		}
 
 		// Convert to float32.
@@ -720,36 +680,44 @@ func (g *gsmDecoder) decodeToBuffer(r io.Reader, out []float32) (int, error) {
 			floatSamples[i] = normalizePCMInt(int(s), 16)
 		}
 
-		remaining := len(out) - numRead
+		copied := copy(out[numRead:], floatSamples[:blockSamples])
+		numRead += copied
+		g.delivered += copied
 
-		blockSamples := gsmSamplesPerBlock
-		if g.factSamples > 0 && g.delivered+blockSamples > g.factSamples {
-			blockSamples = g.factSamples - g.delivered
-		}
-
-		if remaining >= blockSamples {
-			copy(out[numRead:numRead+blockSamples], floatSamples[:blockSamples])
-			numRead += blockSamples
-			g.delivered += blockSamples
-		} else {
-			copy(out[numRead:numRead+remaining], floatSamples[:remaining])
-			numRead += remaining
-			g.delivered += remaining
-
-			// Save the rest as leftover.
-			leftCount := blockSamples - remaining
-			if leftCount > 0 {
-				g.leftover = make([]float32, leftCount)
-				copy(g.leftover, floatSamples[remaining:remaining+leftCount])
-				g.leftoverPos = 0
-			}
-		}
-
-		if readErr != nil {
-			err = readErr
-			break
+		// Save the rest as leftover.
+		if copied < blockSamples {
+			g.leftover = append([]float32(nil), floatSamples[copied:blockSamples]...)
+			g.leftoverPos = 0
 		}
 	}
 
-	return numRead, err
+	return numRead, nil
+}
+
+// drainLeftover copies samples kept from the previous block to out.
+func (g *gsmDecoder) drainLeftover(out []float32) int {
+	avail := g.limitToFactSamples(min(len(g.leftover)-g.leftoverPos, len(out)))
+	if avail <= 0 {
+		return 0
+	}
+
+	copy(out, g.leftover[g.leftoverPos:g.leftoverPos+avail])
+	g.leftoverPos += avail
+	g.delivered += avail
+
+	if g.leftoverPos >= len(g.leftover) {
+		g.leftover = nil
+		g.leftoverPos = 0
+	}
+
+	return avail
+}
+
+// limitToFactSamples caps count at the samples the fact chunk still allows.
+func (g *gsmDecoder) limitToFactSamples(count int) int {
+	if g.factSamples > 0 {
+		return min(count, g.factSamples-g.delivered)
+	}
+
+	return count
 }

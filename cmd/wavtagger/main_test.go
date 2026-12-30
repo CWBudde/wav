@@ -63,24 +63,16 @@ func TestTagFileWritesMetadata(t *testing.T) {
 		t.Fatalf("expected metadata to be present")
 	}
 
-	if dec.Metadata.Artist != "Test Artist" {
-		t.Fatalf("artist=%q, want %q", dec.Metadata.Artist, "Test Artist")
-	}
-
-	if dec.Metadata.Title != "title" {
-		t.Fatalf("title=%q, want %q", dec.Metadata.Title, "title")
-	}
-
-	if dec.Metadata.Comments != "Comment" {
-		t.Fatalf("comments=%q, want %q", dec.Metadata.Comments, "Comment")
-	}
-
-	if dec.Metadata.Copyright != "Copyright" {
-		t.Fatalf("copyright=%q, want %q", dec.Metadata.Copyright, "Copyright")
-	}
-
-	if dec.Metadata.Genre != "Genre" {
-		t.Fatalf("genre=%q, want %q", dec.Metadata.Genre, "Genre")
+	for _, field := range []struct{ name, got, want string }{
+		{"artist", dec.Metadata.Artist, "Test Artist"},
+		{"title", dec.Metadata.Title, "title"},
+		{"comments", dec.Metadata.Comments, "Comment"},
+		{"copyright", dec.Metadata.Copyright, "Copyright"},
+		{"genre", dec.Metadata.Genre, "Genre"},
+	} {
+		if field.got != field.want {
+			t.Fatalf("%s=%q, want %q", field.name, field.got, field.want)
+		}
 	}
 }
 

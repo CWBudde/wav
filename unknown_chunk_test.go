@@ -3,107 +3,69 @@ package wav
 import (
 	"bytes"
 	"encoding/binary"
-	"os"
+	"io"
 	"path/filepath"
 	"testing"
 )
 
 func TestUnknownChunkRoundTripPreservesPayloadAndOrder(t *testing.T) {
-	input := makeWavWithUnknownChunks(t)
-
-	dec := NewDecoder(bytes.NewReader(input))
-	dec.ReadMetadata()
-
-	if err := dec.Err(); err != nil {
-		t.Fatalf("read metadata: %v", err)
-	}
-
-	if err := dec.Rewind(); err != nil {
-		t.Fatalf("rewind: %v", err)
-	}
-
-	buf, err := dec.FullPCMBuffer()
-	if err != nil {
-		t.Fatalf("decode PCM: %v", err)
-	}
+	dec, buf := decodeWithUnknownChunks(t, makeWavWithUnknownChunks(t))
 
 	if len(dec.UnknownChunks) != 2 {
 		t.Fatalf("expected 2 unknown chunks, got %d", len(dec.UnknownChunks))
 	}
 
-	if dec.UnknownChunks[0].ID != [4]byte{'J', 'U', 'N', 'K'} {
-		t.Fatalf("first unknown chunk id mismatch: %q", dec.UnknownChunks[0].ID)
-	}
+	for i, want := range []struct {
+		id         [4]byte
+		beforeData bool
+	}{
+		{id: [4]byte{'J', 'U', 'N', 'K'}, beforeData: true},
+		{id: [4]byte{'x', 't', 'r', 'a'}, beforeData: false},
+	} {
+		got := dec.UnknownChunks[i]
+		if got.ID != want.id {
+			t.Fatalf("unknown chunk %d id mismatch: %q", i, got.ID)
+		}
 
-	if !dec.UnknownChunks[0].BeforeData {
-		t.Fatal("expected first unknown chunk to be before data")
-	}
-
-	if dec.UnknownChunks[1].ID != [4]byte{'x', 't', 'r', 'a'} {
-		t.Fatalf("second unknown chunk id mismatch: %q", dec.UnknownChunks[1].ID)
-	}
-
-	if dec.UnknownChunks[1].BeforeData {
-		t.Fatal("expected second unknown chunk to be after data")
+		if got.BeforeData != want.beforeData {
+			t.Fatalf("unknown chunk %d before data: got %t, want %t", i, got.BeforeData, want.beforeData)
+		}
 	}
 
 	outPath := filepath.Join(t.TempDir(), "unknown_roundtrip.wav")
 
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encodeFile(t, outPath, buf, func(out io.WriteSeeker) *Encoder {
+		return NewEncoderFromDecoder(out, dec)
+	})
 
-	enc := NewEncoderFromDecoder(out, dec)
-
-	if err := enc.Write(buf); err != nil {
-		t.Fatalf("encode: %v", err)
-	}
-
-	if err := enc.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
-	if err := out.Close(); err != nil {
-		t.Fatalf("file close: %v", err)
-	}
-
-	output, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	chunks, err := parseWavChunks(output)
+	chunks, err := parseWavChunksFromFile(outPath)
 	if err != nil {
 		t.Fatalf("parse output wav chunks: %v", err)
 	}
 
-	pre, prePos := findChunk(chunks, "JUNK")
-	if pre == nil {
-		t.Fatal("missing preserved JUNK chunk")
-	}
-
-	if !bytes.Equal(pre.data, []byte{0x01, 0x02, 0x03, 0x04}) {
-		t.Fatalf("JUNK payload mismatch: got %v", pre.data)
-	}
-
-	dataChunk, dataPos := findChunk(chunks, "data")
-	if dataChunk == nil {
-		t.Fatal("missing data chunk")
-	}
-
-	post, postPos := findChunk(chunks, "xtra")
-	if post == nil {
-		t.Fatal("missing preserved xtra chunk")
-	}
-
-	if !bytes.Equal(post.data, []byte{0x09, 0x08, 0x07, 0x06}) {
-		t.Fatalf("xtra payload mismatch: got %v", post.data)
-	}
+	prePos := requireChunk(t, chunks, "JUNK", []byte{0x01, 0x02, 0x03, 0x04})
+	dataPos := requireChunk(t, chunks, "data", []byte{0x01, 0x00, 0x02, 0x00})
+	postPos := requireChunk(t, chunks, "xtra", []byte{0x09, 0x08, 0x07, 0x06})
 
 	if prePos >= dataPos || dataPos >= postPos {
 		t.Fatalf("chunk order mismatch: JUNK=%d data=%d xtra=%d", prePos, dataPos, postPos)
 	}
+}
+
+// requireChunk checks the payload of the chunk id and returns its position.
+func requireChunk(t *testing.T, chunks []testChunk, id string, payload []byte) int {
+	t.Helper()
+
+	chunk, pos := findChunk(chunks, id)
+	if chunk == nil {
+		t.Fatalf("missing %s chunk", id)
+	}
+
+	if !bytes.Equal(chunk.data, payload) {
+		t.Fatalf("%s payload mismatch: got %v", id, chunk.data)
+	}
+
+	return pos
 }
 
 func makeWavWithUnknownChunks(t *testing.T) []byte {

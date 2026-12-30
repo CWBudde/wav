@@ -3,6 +3,7 @@ package wav
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,49 +22,12 @@ func TestChunkInventory_RoundTripUnknownFixture(t *testing.T) {
 		t.Fatalf("parse input chunks: %v", err)
 	}
 
-	dec := NewDecoder(bytes.NewReader(input))
-	dec.ReadMetadata()
-
-	err = dec.Err()
-	if err != nil {
-		t.Fatalf("read metadata: %v", err)
-	}
-
-	err = dec.Rewind()
-	if err != nil {
-		t.Fatalf("rewind: %v", err)
-	}
-
-	var pcm *audio.Float32Buffer
-
-	pcm, err = dec.FullPCMBuffer()
-	if err != nil {
-		t.Fatalf("decode PCM: %v", err)
-	}
-
+	dec, pcm := decodeWithUnknownChunks(t, input)
 	outPath := filepath.Join(t.TempDir(), "inventory_roundtrip.wav")
 
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatalf("create output: %v", err)
-	}
-
-	enc := NewEncoderFromDecoder(out, dec)
-
-	err = enc.Write(pcm)
-	if err != nil {
-		t.Fatalf("encode PCM: %v", err)
-	}
-
-	err = enc.Close()
-	if err != nil {
-		t.Fatalf("close encoder: %v", err)
-	}
-
-	err = out.Close()
-	if err != nil {
-		t.Fatalf("close output: %v", err)
-	}
+	encodeFile(t, outPath, pcm, func(out io.WriteSeeker) *Encoder {
+		return NewEncoderFromDecoder(out, dec)
+	})
 
 	after, err := parseWavChunksFromFile(outPath)
 	if err != nil {
@@ -78,14 +42,39 @@ func TestChunkInventory_RoundTripUnknownFixture(t *testing.T) {
 	}
 }
 
+// decodeWithUnknownChunks reads the chunks of data first, then its samples.
+func decodeWithUnknownChunks(t *testing.T, data []byte) (*Decoder, *audio.Float32Buffer) {
+	t.Helper()
+
+	dec := NewDecoder(bytes.NewReader(data))
+	dec.ReadMetadata()
+
+	err := dec.Err()
+	if err != nil {
+		t.Fatalf("read metadata: %v", err)
+	}
+
+	err = dec.Rewind()
+	if err != nil {
+		t.Fatalf("rewind: %v", err)
+	}
+
+	pcm, err := dec.FullPCMBuffer()
+	if err != nil {
+		t.Fatalf("decode PCM: %v", err)
+	}
+
+	return dec, pcm
+}
+
 func TestUnsupportedCompressedFormats_ErrorMessageIncludesCodec(t *testing.T) {
 	testCases := []struct {
 		path string
 		name string
 		tag  uint16
 	}{
-		{path: "fixtures/truspech.wav", name: "TrueSpeech", tag: 34},
-		{path: "fixtures/voxware.wav", name: "Voxware", tag: 6172},
+		{path: fixtureTrueSpeech, name: "TrueSpeech", tag: 34},
+		{path: fixtureVoxware, name: "Voxware", tag: 6172},
 	}
 
 	for _, testCase := range testCases {
@@ -117,77 +106,28 @@ func TestUnsupportedCompressedFormats_ErrorMessageIncludesCodec(t *testing.T) {
 
 func TestDecoder_StreamingParityAcrossSupportedFormats(t *testing.T) {
 	testCases := []string{
-		"fixtures/kick.wav",
-		"fixtures/bass.wav",
-		"fixtures/M1F1-float32-AFsp.wav",
-		"fixtures/M1F1-float64-AFsp.wav",
-		"fixtures/M1F1-Alaw-AFsp.wav",
-		"fixtures/M1F1-mulaw-AFsp.wav",
-		"fixtures/addf8-GSM-GW.wav",
+		fixtureKick,
+		fixtureBass,
+		fixtureFloat32,
+		fixtureFloat64,
+		fixtureALaw,
+		fixtureMuLaw,
+		fixtureGSM,
 	}
 
 	for _, fixture := range testCases {
 		t.Run(filepath.Base(fixture), func(t *testing.T) {
-			in, err := os.Open(fixture)
-			if err != nil {
-				t.Fatal(err)
-			}
+			_, fullBuf := decodeFile(t, fixture)
 
-			fullDec := NewDecoder(in)
-
-			fullBuf, err := fullDec.FullPCMBuffer()
-			if err != nil {
-				in.Close()
-				t.Fatalf("full decode: %v", err)
-			}
-
-			err = in.Close()
-			if err != nil {
-				t.Fatalf("close input: %v", err)
-			}
-
-			in2, err := os.Open(fixture)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer in2.Close()
-
-			streamDec := NewDecoder(in2)
+			streamDec := NewDecoder(openFile(t, fixture))
 			streamDec.ReadInfo()
 
-			err = streamDec.Err()
+			err := streamDec.Err()
 			if err != nil {
 				t.Fatalf("read info: %v", err)
 			}
 
-			streamed := make([]float32, 0, len(fullBuf.Data))
-			tmp := &audio.Float32Buffer{
-				Format: streamDec.Format(),
-				Data:   make([]float32, 257),
-			}
-
-			for {
-				size, err := streamDec.PCMBuffer(tmp)
-				if err != nil {
-					t.Fatalf("stream decode: %v", err)
-				}
-
-				if size == 0 {
-					break
-				}
-
-				streamed = append(streamed, tmp.Data[:size]...)
-			}
-
-			if len(streamed) != len(fullBuf.Data) {
-				t.Fatalf("sample count mismatch: stream=%d full=%d", len(streamed), len(fullBuf.Data))
-			}
-
-			for i := range fullBuf.Data {
-				if !float32ApproxEqual(streamed[i], fullBuf.Data[i], 1e-6) {
-					t.Fatalf("sample %d mismatch: stream=%f full=%f", i, streamed[i], fullBuf.Data[i])
-				}
-			}
+			assertFloat32SlicesClose(t, streamSamples(t, streamDec, 257), fullBuf.Data, 1e-6)
 		})
 	}
 }

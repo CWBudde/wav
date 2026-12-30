@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `Encoder.WriteFrame` returns an error when writing the header fails. It used to
+  discard that error and keep writing, which left a corrupt file.
+- `Decoder.PCMBuffer` returns read errors of GSM 6.10 streams. It used to treat
+  them as the end of the stream.
+- `wavtoaiff` fails when the WAV data cannot be decoded. It used to write a
+  truncated or empty AIFF file and report success.
+
 ## v0.1.5
 
 - Add `EncodeSamples`, which writes a slice of `float32` or `float64` samples as

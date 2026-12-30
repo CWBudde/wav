@@ -12,8 +12,10 @@ import (
 	"strings"
 
 	"github.com/cwbudde/wav"
+	"github.com/go-audio/audio"
 )
 
+//nolint:gochecknoglobals // command-line flags.
 var (
 	flagFileToTag   = flag.String("file", "", "Path to the wave file to tag")
 	flagDirToTag    = flag.String("dir", "", "Directory containing all the wav files to tag")
@@ -29,21 +31,21 @@ var (
 	flagComments  = flag.String("comments", "", "File's comments")
 	flagCopyright = flag.String("copyright", "", "File's copyright")
 	flagGenre     = flag.String("genre", "", "File's genre")
-	// TODO: add other supported metadata types.
+	// The other supported metadata types have no flag yet.
 )
 
 func main() {
 	flag.Parse()
 
 	if *flagFileToTag == "" && *flagDirToTag == "" {
-		fmt.Println("You need to pass -file or -dir to indicate what file or folder content to tag.")
+		fmt.Fprintln(os.Stdout, "You need to pass -file or -dir to indicate what file or folder content to tag.")
 		os.Exit(1)
 	}
 
 	if *flagFileToTag != "" {
 		err := tagFile(*flagFileToTag)
 		if err != nil {
-			fmt.Printf("Something went wrong when tagging %s - error: %v\n", *flagFileToTag, err)
+			fmt.Fprintf(os.Stdout, "Something went wrong when tagging %s - error: %v\n", *flagFileToTag, err)
 			os.Exit(1)
 		}
 	}
@@ -60,7 +62,7 @@ func main() {
 
 				err := tagFile(filePath)
 				if err != nil {
-					fmt.Printf("Something went wrong tagging %s - %v\n", filePath, err)
+					fmt.Fprintf(os.Stdout, "Something went wrong tagging %s - %v\n", filePath, err)
 				}
 			}
 		}
@@ -68,21 +70,9 @@ func main() {
 }
 
 func tagFile(path string) error {
-	in, err := os.Open(path)
+	decoder, buf, err := readFile(path)
 	if err != nil {
-		return fmt.Errorf("failed to open %s - %w", path, err)
-	}
-
-	decoder := wav.NewDecoder(in)
-
-	buf, err := decoder.FullPCMBuffer()
-	if err != nil {
-		return fmt.Errorf("couldn't read buffer %s %w", path, err)
-	}
-
-	err = in.Close()
-	if err != nil {
-		return fmt.Errorf("failed to close input file %s: %w", path, err)
+		return err
 	}
 
 	outputDir := filepath.Join(filepath.Dir(path), "wavtagger")
@@ -117,9 +107,45 @@ func tagFile(path string) error {
 		return fmt.Errorf("failed to write audio buffer - %w", err)
 	}
 
-	encoder.Metadata = &wav.Metadata{}
-	if *flagArtist != "" {
-		encoder.Metadata.Artist = *flagArtist
+	encoder.Metadata = metadataFromFlags(path)
+
+	err = encoder.Close()
+	if err != nil {
+		return fmt.Errorf("failed to close %s - %w", outPath, err)
+	}
+
+	fmt.Fprintln(os.Stdout, "Tagged file available at", outPath)
+
+	return nil
+}
+
+func readFile(path string) (*wav.Decoder, *audio.Float32Buffer, error) {
+	in, err := os.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to open %s - %w", path, err)
+	}
+
+	decoder := wav.NewDecoder(in)
+
+	buf, err := decoder.FullPCMBuffer()
+	if err != nil {
+		return nil, nil, fmt.Errorf("couldn't read buffer %s %w", path, err)
+	}
+
+	err = in.Close()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to close input file %s: %w", path, err)
+	}
+
+	return decoder, buf, nil
+}
+
+func metadataFromFlags(path string) *wav.Metadata {
+	metadata := &wav.Metadata{
+		Artist:    *flagArtist,
+		Comments:  *flagComments,
+		Copyright: *flagCopyright,
+		Genre:     *flagGenre,
 	}
 
 	if *flagTitleRegexp != "" {
@@ -129,34 +155,15 @@ func tagFile(path string) error {
 
 		matches := re.FindStringSubmatch(filename)
 		if len(matches) > 0 {
-			encoder.Metadata.Title = matches[1]
+			metadata.Title = matches[1]
 		} else {
-			fmt.Printf("No matches for title regexp %s in %s\n", *flagTitleRegexp, filename)
+			fmt.Fprintf(os.Stdout, "No matches for title regexp %s in %s\n", *flagTitleRegexp, filename)
 		}
 	}
 
 	if *flagTitle != "" {
-		encoder.Metadata.Title = *flagTitle
+		metadata.Title = *flagTitle
 	}
 
-	if *flagComments != "" {
-		encoder.Metadata.Comments = *flagComments
-	}
-
-	if *flagCopyright != "" {
-		encoder.Metadata.Copyright = *flagCopyright
-	}
-
-	if *flagGenre != "" {
-		encoder.Metadata.Genre = *flagGenre
-	}
-
-	err = encoder.Close()
-	if err != nil {
-		return fmt.Errorf("failed to close %s - %w", outPath, err)
-	}
-
-	fmt.Println("Tagged file available at", outPath)
-
-	return nil
+	return metadata
 }
