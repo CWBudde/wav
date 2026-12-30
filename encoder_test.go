@@ -3,6 +3,7 @@ package wav
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"testing"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestEncoderRoundTrip(t *testing.T) {
-	os.Mkdir("testOutput", 0o777)
+	makeTestOutput(t)
 
 	testCases := []struct {
 		in       string
@@ -20,15 +21,15 @@ func TestEncoderRoundTrip(t *testing.T) {
 		desc     string
 	}{
 		{
-			"fixtures/kick.wav", "testOutput/kick.wav", nil,
+			fixtureKick, "testOutput/kick.wav", nil,
 			"22050 Hz @ 16 bits, 1 channel(s), 44100 avg bytes/sec, duration: 204.172335ms",
 		},
 		{
-			"fixtures/kick-16b441k.wav", "testOutput/kick-16b441k.wav", nil,
+			fixtureKick16, "testOutput/kick-16b441k.wav", nil,
 			"2 ch,  44100 Hz, 'lpcm' 16-bit little-endian signed integer",
 		},
 		{
-			"fixtures/bass.wav", "testOutput/bass.wav", nil,
+			fixtureBass, "testOutput/bass.wav", nil,
 			"44100 Hz @ 24 bits, 2 channel(s), 264600 avg bytes/sec, duration: 543.378684ms",
 		},
 		{
@@ -43,177 +44,77 @@ func TestEncoderRoundTrip(t *testing.T) {
 		},
 		{"fixtures/32bit.wav", "testOutput/32bit.wav", nil, "1 ch, 44100 Hz, 32-bit little-endian signed integer"},
 		// IEEE Float formats
-		{"fixtures/M1F1-float32-AFsp.wav", "testOutput/M1F1-float32-AFsp.wav", nil, "2 ch, 8000 Hz, 32-bit IEEE float"},
-		{"fixtures/M1F1-float64-AFsp.wav", "testOutput/M1F1-float64-AFsp.wav", nil, "2 ch, 8000 Hz, 64-bit IEEE float"},
-		{"fixtures/stereofl.wav", "testOutput/stereofl.wav", nil, "2 ch, 22050 Hz, 32-bit IEEE float"},
+		{fixtureFloat32, "testOutput/M1F1-float32-AFsp.wav", nil, "2 ch, 8000 Hz, 32-bit IEEE float"},
+		{fixtureFloat64, "testOutput/M1F1-float64-AFsp.wav", nil, "2 ch, 8000 Hz, 64-bit IEEE float"},
+		{fixtureStereoF32, "testOutput/stereofl.wav", nil, "2 ch, 22050 Hz, 32-bit IEEE float"},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(path.Base(testCase.in), func(t *testing.T) {
-			in, err := os.Open(testCase.in)
-			if err != nil {
-				t.Fatalf("couldn't open %s %v", testCase.in, err)
-			}
+			dec, buf := decodeFile(t, testCase.in)
 
-			decdr := NewDecoder(in)
+			t.Cleanup(func() { os.Remove(testCase.out) })
+			encodeFile(t, testCase.out, buf, func(out io.WriteSeeker) *Encoder {
+				enc := NewEncoder(out,
+					buf.Format.SampleRate,
+					int(dec.BitDepth),
+					buf.Format.NumChannels,
+					int(dec.WavAudioFormat))
+				enc.Metadata = testCase.metadata
 
-			buf, err := decdr.FullPCMBuffer()
-			if err != nil {
-				t.Fatalf("couldn't read buffer %s %v", testCase.in, err)
-			}
+				return enc
+			})
 
-			in.Close()
-
-			out, err := os.Create(testCase.out)
-			if err != nil {
-				t.Fatalf("couldn't create %s %v", testCase.out, err)
-			}
-
-			encoder := NewEncoder(out,
-				buf.Format.SampleRate,
-				int(decdr.BitDepth),
-				buf.Format.NumChannels,
-				int(decdr.WavAudioFormat))
-			if err = encoder.Write(buf); err != nil {
-				t.Fatal(err)
-			}
+			newDec, newBuf := decodeFile(t, testCase.out)
 
 			if testCase.metadata != nil {
-				encoder.Metadata = testCase.metadata
+				newDec.ReadMetadata()
+				assertInfoMetadata(t, newDec.Metadata, testCase.metadata)
 			}
 
-			if err = encoder.Close(); err != nil {
-				t.Fatal(err)
+			if *newBuf.Format != *buf.Format {
+				t.Fatalf("format didn't survive the round trip, exp: %+v, got: %+v", *buf.Format, *newBuf.Format)
 			}
 
-			out.Close()
-
-			newFile, err := os.Open(testCase.out)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			decoder := NewDecoder(newFile)
-
-			nBuf, err := decoder.FullPCMBuffer()
-			if err != nil {
-				t.Fatalf("couldn't extract the PCM from %s - %v", newFile.Name(), err)
-			}
-
-			if testCase.metadata != nil {
-				decoder.ReadMetadata()
-
-				if decoder.Metadata == nil {
-					t.Errorf("expected some metadata, got a nil value")
-				}
-
-				if testCase.metadata.Artist != decoder.Metadata.Artist {
-					t.Errorf("expected Artist to be %s, but was %s", testCase.metadata.Artist, decoder.Metadata.Artist)
-				}
-
-				if testCase.metadata.Comments != decoder.Metadata.Comments {
-					t.Errorf("expected Comments to be %s, but was %s", testCase.metadata.Comments, decoder.Metadata.Comments)
-				}
-
-				if testCase.metadata.Copyright != decoder.Metadata.Copyright {
-					t.Errorf("expected Copyright to be %s, but was %s", testCase.metadata.Copyright, decoder.Metadata.Copyright)
-				}
-
-				if testCase.metadata.CreationDate != decoder.Metadata.CreationDate {
-					t.Errorf(
-						"expected CreationDate to be %s, but was %s",
-						testCase.metadata.CreationDate,
-						decoder.Metadata.CreationDate,
-					)
-				}
-
-				if testCase.metadata.Engineer != decoder.Metadata.Engineer {
-					t.Errorf("expected Engineer to be %s, but was %s", testCase.metadata.Engineer, decoder.Metadata.Engineer)
-				}
-
-				if testCase.metadata.Technician != decoder.Metadata.Technician {
-					t.Errorf("expected Technician to be %s, but was %s", testCase.metadata.Technician, decoder.Metadata.Technician)
-				}
-
-				if testCase.metadata.Genre != decoder.Metadata.Genre {
-					t.Errorf("expected Genre to be %s, but was %s", testCase.metadata.Genre, decoder.Metadata.Genre)
-				}
-
-				if testCase.metadata.Keywords != decoder.Metadata.Keywords {
-					t.Errorf("expected Keywords to be %s, but was %s", testCase.metadata.Keywords, decoder.Metadata.Keywords)
-				}
-
-				if testCase.metadata.Medium != decoder.Metadata.Medium {
-					t.Errorf("expected Medium to be %s, but was %s", testCase.metadata.Medium, decoder.Metadata.Medium)
-				}
-
-				if testCase.metadata.Title != decoder.Metadata.Title {
-					t.Errorf("expected Title to be %s, but was %s", testCase.metadata.Title, decoder.Metadata.Title)
-				}
-
-				if testCase.metadata.Product != decoder.Metadata.Product {
-					t.Errorf("expected Product to be %s, but was %s", testCase.metadata.Product, decoder.Metadata.Product)
-				}
-
-				if testCase.metadata.Subject != decoder.Metadata.Subject {
-					t.Errorf("expected Subject to be %s, but was %s", testCase.metadata.Subject, decoder.Metadata.Subject)
-				}
-
-				if testCase.metadata.Software != decoder.Metadata.Software {
-					t.Errorf("expected Software to be %s, but was %s", testCase.metadata.Software, decoder.Metadata.Software)
-				}
-
-				if testCase.metadata.Source != decoder.Metadata.Source {
-					t.Errorf("expected Source to be %s, but was %s", testCase.metadata.Source, decoder.Metadata.Source)
-				}
-
-				if testCase.metadata.Location != decoder.Metadata.Location {
-					t.Errorf("expected Location to be %s, but was %s", testCase.metadata.Location, decoder.Metadata.Location)
-				}
-
-				if testCase.metadata.TrackNbr != decoder.Metadata.TrackNbr {
-					t.Errorf("expected TrackNbr to be %s, but was %s", testCase.metadata.TrackNbr, decoder.Metadata.TrackNbr)
-				}
-			}
-
-			newFile.Close()
-
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			defer func() {
-				err := os.Remove(newFile.Name())
-				if err != nil {
-					panic(err)
-				}
-			}()
-
-			if nBuf.Format.SampleRate != buf.Format.SampleRate {
-				t.Fatalf("sample rate didn't support roundtripping exp: %d, got: %d", buf.Format.SampleRate, nBuf.Format.SampleRate)
-			}
-
-			if nBuf.Format.NumChannels != buf.Format.NumChannels {
-				t.Fatalf("the number of channels didn't support roundtripping exp: %d, got: %d", buf.Format.NumChannels, nBuf.Format.NumChannels)
-			}
-
-			if len(nBuf.Data) != len(buf.Data) {
-				t.Fatalf("the reported number of frames didn't support roundtripping, exp: %d, got: %d", len(buf.Data), len(nBuf.Data))
-			}
-
-			for i := range len(buf.Data) {
-				if !float32ApproxEqual(buf.Data[i], nBuf.Data[i], 1e-5) {
-					end := min(i+3, len(buf.Data))
-
-					t.Fatalf("frame value at position %d: %v\ndidn't match new buffer position %d: %v", i, buf.Data[i:end], i, nBuf.Data[i:end])
-				}
-			}
+			assertFloat32SlicesClose(t, newBuf.Data, buf.Data, 1e-5)
 		})
 	}
 }
 
+// assertInfoMetadata compares the LIST/INFO text fields.
+func assertInfoMetadata(t *testing.T, got, want *Metadata) {
+	t.Helper()
+
+	if got == nil {
+		t.Fatal("expected some metadata, got a nil value")
+	}
+
+	for _, field := range []struct{ name, got, want string }{
+		{"Artist", got.Artist, want.Artist},
+		{"Comments", got.Comments, want.Comments},
+		{"Copyright", got.Copyright, want.Copyright},
+		{"CreationDate", got.CreationDate, want.CreationDate},
+		{"Engineer", got.Engineer, want.Engineer},
+		{"Technician", got.Technician, want.Technician},
+		{"Genre", got.Genre, want.Genre},
+		{"Keywords", got.Keywords, want.Keywords},
+		{"Medium", got.Medium, want.Medium},
+		{"Title", got.Title, want.Title},
+		{"Product", got.Product, want.Product},
+		{"Subject", got.Subject, want.Subject},
+		{"Software", got.Software, want.Software},
+		{"Source", got.Source, want.Source},
+		{"Location", got.Location, want.Location},
+		{"TrackNbr", got.TrackNbr, want.TrackNbr},
+	} {
+		if field.got != field.want {
+			t.Errorf("expected %s to be %s, but was %s", field.name, field.want, field.got)
+		}
+	}
+}
+
 func TestEncoder_WriteFrame_PCM(t *testing.T) {
-	os.Mkdir("testOutput", 0o777)
+	makeTestOutput(t)
 
 	tests := []struct {
 		name     string
@@ -266,7 +167,7 @@ func TestEncoder_WriteFrame_PCM(t *testing.T) {
 }
 
 func TestEncoder_WriteFrame_Float(t *testing.T) {
-	os.Mkdir("testOutput", 0o777)
+	makeTestOutput(t)
 
 	tests := []struct {
 		name     string
@@ -318,7 +219,7 @@ func TestEncoder_WriteFrame_Float(t *testing.T) {
 }
 
 func TestEncoder_WriteFrame_G711(t *testing.T) {
-	os.Mkdir("testOutput", 0o777)
+	makeTestOutput(t)
 
 	tests := []struct {
 		name   string
@@ -367,7 +268,7 @@ func TestEncoder_WriteFrame_G711(t *testing.T) {
 }
 
 func TestEncoder_WriteFrame_DefaultType(t *testing.T) {
-	os.Mkdir("testOutput", 0o777)
+	makeTestOutput(t)
 
 	outPath := path.Join("testOutput", "writeframe_int16.wav")
 
@@ -420,7 +321,7 @@ func TestEncoder_AddBuffer_Nil(t *testing.T) {
 }
 
 func TestEncoder_Write_MultipleBuffers(t *testing.T) {
-	os.Mkdir("testOutput", 0o777)
+	makeTestOutput(t)
 
 	outPath := path.Join("testOutput", "multi_write.wav")
 

@@ -105,14 +105,9 @@ func DecodeCartChunk(dec *Decoder, chnk *riff.Chunk) error {
 	cart.Reserved = take(cartReservedLen)
 
 	if offset < len(buf) {
-		extra := buf[offset:]
-		if idx := bytes.IndexByte(extra, 0); idx >= 0 {
-			cart.URL = string(extra[:idx])
-			tail := bytes.TrimRight(extra[idx+1:], "\x00")
-			cart.TagText = string(tail)
-		} else {
-			cart.URL = string(extra)
-		}
+		url, tagText, _ := bytes.Cut(buf[offset:], []byte{0})
+		cart.URL = string(url)
+		cart.TagText = string(bytes.TrimRight(tagText, "\x00"))
 	}
 
 	chnk.Drain()
@@ -150,10 +145,10 @@ func encodeCartChunk(cart *Cart) []byte {
 	writeFixedString(cart.ProducerAppVersion, cartProducerAppVersionLen)
 	writeFixedString(cart.UserDef, cartUserDefLen)
 
-	binary.Write(payload, binary.LittleEndian, uint32(cart.LevelReference))
+	payload.Write(binary.LittleEndian.AppendUint32(nil, uint32(cart.LevelReference)))
 
-	for i := range len(cart.PostTimer) {
-		binary.Write(payload, binary.LittleEndian, cart.PostTimer[i])
+	for _, timer := range cart.PostTimer {
+		payload.Write(binary.LittleEndian.AppendUint32(nil, timer))
 	}
 
 	reserved := make([]byte, cartReservedLen)

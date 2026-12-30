@@ -8,6 +8,7 @@ import (
 	"github.com/go-audio/riff"
 )
 
+//nolint:gochecknoglobals // chunk IDs; Go has no constant arrays.
 var (
 	// See http://bwfmetaedit.sourceforge.net/listinfo.html
 	markerIART    = [4]byte{'I', 'A', 'R', 'T'}

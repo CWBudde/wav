@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	"github.com/go-audio/audio"
@@ -122,86 +123,17 @@ func (e *Encoder) addBuffer(buf *audio.Float32Buffer) error {
 
 	frameCount := buf.NumFrames()
 	audioFormat := e.effectiveAudioFormat()
-	// performance tweak: setup a buffer so we don't do too many writes
-	var err error
+	// Samples are staged in e.buf to avoid one small write per sample.
+	scratch := make([]byte, 0, 8)
 
 	for i := range frameCount {
 		for j := range buf.Format.NumChannels {
-			val := buf.Data[i*buf.Format.NumChannels+j]
-
-			if audioFormat == wavFormatIEEEFloat {
-				switch e.BitDepth {
-				case 32:
-					err = binary.Write(e.buf, binary.LittleEndian, val)
-					if err != nil {
-						return fmt.Errorf("failed to write float32 sample: %w", err)
-					}
-				case 64:
-					err = binary.Write(e.buf, binary.LittleEndian, float64(val))
-					if err != nil {
-						return fmt.Errorf("failed to write float64 sample: %w", err)
-					}
-				default:
-					return fmt.Errorf("%w: %d", errEncUnsupportedFloatBitDepth, e.BitDepth)
-				}
-
-				continue
+			sample, err := appendSample(scratch, buf.Data[i*buf.Format.NumChannels+j], audioFormat, e.BitDepth)
+			if err != nil {
+				return err
 			}
 
-			if audioFormat == wavFormatALaw {
-				if e.BitDepth != 8 {
-					return fmt.Errorf("%w: %d", errUnsupportedALawBitDepth, e.BitDepth)
-				}
-
-				err := e.buf.WriteByte(encodeALawSample(int16(float32ToPCMInt32(val, 16))))
-				if err != nil {
-					return fmt.Errorf("failed to write A-law sample: %w", err)
-				}
-
-				continue
-			}
-
-			if audioFormat == wavFormatMuLaw {
-				if e.BitDepth != 8 {
-					return fmt.Errorf("%w: %d", errUnsupportedMuLawBitDepth, e.BitDepth)
-				}
-
-				err := e.buf.WriteByte(encodeMuLawSample(int16(float32ToPCMInt32(val, 16))))
-				if err != nil {
-					return fmt.Errorf("failed to write mu-law sample: %w", err)
-				}
-
-				continue
-			}
-
-			if audioFormat != wavFormatPCM {
-				return fmt.Errorf("%w: %d", errUnsupportedWavFormat, audioFormat)
-			}
-
-			switch e.BitDepth {
-			case 8:
-				err = binary.Write(e.buf, binary.LittleEndian, float32ToPCMUint8(val))
-				if err != nil {
-					return fmt.Errorf("failed to write 8-bit sample: %w", err)
-				}
-			case 16:
-				err = binary.Write(e.buf, binary.LittleEndian, int16(float32ToPCMInt32(val, 16)))
-				if err != nil {
-					return fmt.Errorf("failed to write 16-bit sample: %w", err)
-				}
-			case 24:
-				err = binary.Write(e.buf, binary.LittleEndian, audio.Int32toInt24LEBytes(float32ToPCMInt32(val, 24)))
-				if err != nil {
-					return fmt.Errorf("failed to write 24-bit sample: %w", err)
-				}
-			case 32:
-				err = binary.Write(e.buf, binary.LittleEndian, float32ToPCMInt32(val, 32))
-				if err != nil {
-					return fmt.Errorf("failed to write 32-bit frame: %w", err)
-				}
-			default:
-				return fmt.Errorf("%w: %d", errUnsupportedFrameBitSize, e.BitDepth)
-			}
+			e.buf.Write(sample)
 		}
 
 		e.frames++
@@ -217,6 +149,58 @@ func (e *Encoder) addBuffer(buf *audio.Float32Buffer) error {
 	e.buf.Reset()
 
 	return nil
+}
+
+// appendSample appends value to dst, serialized in the given sample format.
+func appendSample(dst []byte, value float32, audioFormat, bitDepth int) ([]byte, error) {
+	switch audioFormat {
+	case wavFormatPCM:
+		return appendPCMSample(dst, value, bitDepth)
+	case wavFormatIEEEFloat:
+		return appendFloatSample(dst, value, bitDepth)
+	case wavFormatALaw:
+		if bitDepth != 8 {
+			return nil, fmt.Errorf("%w: %d", errUnsupportedALawBitDepth, bitDepth)
+		}
+
+		return append(dst, encodeALawSample(int16(float32ToPCMInt32(value, 16)))), nil
+	case wavFormatMuLaw:
+		if bitDepth != 8 {
+			return nil, fmt.Errorf("%w: %d", errUnsupportedMuLawBitDepth, bitDepth)
+		}
+
+		return append(dst, encodeMuLawSample(int16(float32ToPCMInt32(value, 16)))), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", errUnsupportedWavFormat, audioFormat)
+	}
+}
+
+func appendPCMSample(dst []byte, value float32, bitDepth int) ([]byte, error) {
+	switch bitDepth {
+	case 8:
+		return append(dst, float32ToPCMUint8(value)), nil
+	case 16:
+		return binary.LittleEndian.AppendUint16(dst, uint16(float32ToPCMInt32(value, 16))), nil
+	case 24:
+		sample := uint32(float32ToPCMInt32(value, 24))
+
+		return append(dst, byte(sample), byte(sample>>8), byte(sample>>16)), nil
+	case 32:
+		return binary.LittleEndian.AppendUint32(dst, uint32(float32ToPCMInt32(value, 32))), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", errUnsupportedFrameBitSize, bitDepth)
+	}
+}
+
+func appendFloatSample(dst []byte, value float32, bitDepth int) ([]byte, error) {
+	switch bitDepth {
+	case 32:
+		return binary.LittleEndian.AppendUint32(dst, math.Float32bits(value)), nil
+	case 64:
+		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(float64(value))), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", errEncUnsupportedFloatBitDepth, bitDepth)
+	}
 }
 
 func (e *Encoder) writeHeader() error {
@@ -280,31 +264,29 @@ func (e *Encoder) startDataChunk() error {
 		}
 	}
 
-	if !e.pcmChunkStarted {
-		if !e.wroteUnknownPre {
-			err := e.writeUnknownChunks(true)
-			if err != nil {
-				return fmt.Errorf("error encoding pre-data unknown chunks %w", err)
-			}
+	if e.pcmChunkStarted {
+		return nil
+	}
 
-			e.wroteUnknownPre = true
-		}
+	err := e.writePreDataChunks()
+	if err != nil {
+		return err
+	}
 
-		// sound header
-		err := e.AddLE(riff.DataFormatID)
-		if err != nil {
-			return fmt.Errorf("error encoding sound header %w", err)
-		}
+	// sound header
+	err = e.AddLE(riff.DataFormatID)
+	if err != nil {
+		return fmt.Errorf("error encoding sound header %w", err)
+	}
 
-		e.pcmChunkStarted = true
+	e.pcmChunkStarted = true
 
-		// write a temporary chunksize
-		e.pcmChunkSizePos = e.WrittenBytes
+	// write a temporary chunksize
+	e.pcmChunkSizePos = e.WrittenBytes
 
-		err = e.AddLE(uint32(4294967295))
-		if err != nil {
-			return fmt.Errorf("%w when writing wav data chunk size header", err)
-		}
+	err = e.AddLE(uint32(4294967295))
+	if err != nil {
+		return fmt.Errorf("%w when writing wav data chunk size header", err)
 	}
 
 	return nil
@@ -312,101 +294,35 @@ func (e *Encoder) startDataChunk() error {
 
 // WriteFrame writes a single frame of data to the underlying writer.
 func (e *Encoder) WriteFrame(value any) error {
-	if !e.wroteHeader {
-		e.writeHeader()
-	}
-
-	if !e.pcmChunkStarted {
-		if !e.wroteUnknownPre {
-			err := e.writeUnknownChunks(true)
-			if err != nil {
-				return fmt.Errorf("error encoding pre-data unknown chunks %w", err)
-			}
-
-			e.wroteUnknownPre = true
-		}
-
-		// sound header
-		err := e.AddLE(riff.DataFormatID)
-		if err != nil {
-			return fmt.Errorf("error encoding sound header %w", err)
-		}
-
-		e.pcmChunkStarted = true
-
-		// write a temporary chunksize
-		e.pcmChunkSizePos = e.WrittenBytes
-
-		err = e.AddLE(uint32(4294967295))
-		if err != nil {
-			return fmt.Errorf("%w when writing wav data chunk size header", err)
-		}
+	err := e.startDataChunk()
+	if err != nil {
+		return err
 	}
 
 	e.frames++
 
 	switch val := value.(type) {
 	case float32:
-		audioFormat := e.effectiveAudioFormat()
-		if audioFormat == wavFormatIEEEFloat {
-			switch e.BitDepth {
-			case 32:
-				return e.AddLE(val)
-			case 64:
-				return e.AddLE(float64(val))
-			default:
-				return fmt.Errorf("%w: %d", errEncUnsupportedFloatBitDepth, e.BitDepth)
-			}
-		}
-
-		if audioFormat == wavFormatALaw {
-			if e.BitDepth != 8 {
-				return fmt.Errorf("%w: %d", errUnsupportedALawBitDepth, e.BitDepth)
-			}
-
-			return e.AddLE(encodeALawSample(int16(float32ToPCMInt32(val, 16))))
-		}
-
-		if audioFormat == wavFormatMuLaw {
-			if e.BitDepth != 8 {
-				return fmt.Errorf("%w: %d", errUnsupportedMuLawBitDepth, e.BitDepth)
-			}
-
-			return e.AddLE(encodeMuLawSample(int16(float32ToPCMInt32(val, 16))))
-		}
-
-		if audioFormat != wavFormatPCM {
-			return fmt.Errorf("%w: %d", errUnsupportedWavFormat, audioFormat)
-		}
-
-		switch e.BitDepth {
-		case 8:
-			return e.AddLE(float32ToPCMUint8(val))
-		case 16:
-			return e.AddLE(int16(float32ToPCMInt32(val, 16)))
-		case 24:
-			return e.AddLE(audio.Int32toInt24LEBytes(float32ToPCMInt32(val, 24)))
-		case 32:
-			return e.AddLE(float32ToPCMInt32(val, 32))
-		default:
-			return fmt.Errorf("%w: %d", errUnsupportedFrameBitSize, e.BitDepth)
-		}
+		return e.writeSample(val)
 	case float64:
-		if e.effectiveAudioFormat() == wavFormatIEEEFloat {
-			switch e.BitDepth {
-			case 32:
-				return e.AddLE(float32(val))
-			case 64:
-				return e.AddLE(val)
-			default:
-				return fmt.Errorf("%w: %d", errEncUnsupportedFloatBitDepth, e.BitDepth)
-			}
+		// Only 64-bit float files can hold the value without narrowing it.
+		if e.effectiveAudioFormat() == wavFormatIEEEFloat && e.BitDepth == 64 {
+			return e.AddLE(val)
 		}
 
-		return e.WriteFrame(float32(val))
+		return e.writeSample(float32(val))
 	default:
 		return e.AddLE(value)
 	}
+}
+
+func (e *Encoder) writeSample(value float32) error {
+	sample, err := appendSample(nil, value, e.effectiveAudioFormat(), e.BitDepth)
+	if err != nil {
+		return err
+	}
+
+	return e.AddLE(sample)
 }
 
 func (e *Encoder) effectiveAudioFormat() int {
@@ -453,86 +369,64 @@ func (e *Encoder) buildFmtChunkForWrite() *FmtChunk {
 
 func (e *Encoder) writeFmtChunk() error {
 	chunk := e.buildFmtChunkForWrite()
+	needsExtensible := chunk.FormatTag == wavFormatExtensible && chunk.Extensible != nil
 
-	formatTag := chunk.FormatTag
-
-	needsExtensible := formatTag == wavFormatExtensible && chunk.Extensible != nil
-	if !needsExtensible {
-		err := e.AddLE(uint32(16))
-		if err != nil {
-			return err
-		}
-	} else {
-		extraLen := 22 + len(chunk.Extensible.ExtraData)
-
-		err := e.AddLE(uint32(16 + 2 + extraLen))
-		if err != nil {
-			return err
-		}
+	chunkSize := uint32(16)
+	if needsExtensible {
+		chunkSize += 2 + 22 + uint32(len(chunk.Extensible.ExtraData))
 	}
 
-	err := e.AddLE(formatTag)
+	err := e.writeFmtFields([]fmtField{
+		{"fmt chunk size", chunkSize},
+		{"format tag", chunk.FormatTag},
+		{"number of channels", chunk.NumChannels},
+		{"sample rate", chunk.SampleRate},
+		{"avg bytes per sec", chunk.AvgBytesPerSec},
+		{"block align", chunk.BlockAlign},
+		{"bits per sample", chunk.BitsPerSample},
+	})
+	if err != nil || !needsExtensible {
+		return err
+	}
+
+	return e.writeFmtExtension(chunk.Extensible)
+}
+
+func (e *Encoder) writeFmtExtension(ext *FmtExtensible) error {
+	err := e.writeFmtFields([]fmtField{
+		{"fmt extension length", uint16(22 + len(ext.ExtraData))},
+		{"valid bits per sample", ext.ValidBitsPerSample},
+		{"channel mask", ext.ChannelMask},
+		{"sub format", ext.SubFormat},
+	})
 	if err != nil {
 		return err
 	}
 
-	err = e.AddLE(chunk.NumChannels)
-	if err != nil {
-		return fmt.Errorf("error encoding the number of channels - %w", err)
-	}
-
-	err = e.AddLE(chunk.SampleRate)
-	if err != nil {
-		return fmt.Errorf("error encoding the sample rate - %w", err)
-	}
-
-	err = e.AddLE(chunk.AvgBytesPerSec)
-	if err != nil {
-		return fmt.Errorf("error encoding the avg bytes per sec - %w", err)
-	}
-
-	err = e.AddLE(chunk.BlockAlign)
-	if err != nil {
-		return err
-	}
-
-	err = e.AddLE(chunk.BitsPerSample)
-	if err != nil {
-		return fmt.Errorf("error encoding bits per sample - %w", err)
-	}
-
-	if !needsExtensible {
+	if len(ext.ExtraData) == 0 {
 		return nil
 	}
 
-	extraLen := uint16(22 + len(chunk.Extensible.ExtraData))
+	n, err := e.w.Write(ext.ExtraData)
+	e.WrittenBytes += n
 
-	err = e.AddLE(extraLen)
 	if err != nil {
-		return fmt.Errorf("error encoding fmt extension length - %w", err)
+		return fmt.Errorf("error encoding extensible extra data - %w", err)
 	}
 
-	err = e.AddLE(chunk.Extensible.ValidBitsPerSample)
-	if err != nil {
-		return fmt.Errorf("error encoding valid bits per sample - %w", err)
-	}
+	return nil
+}
 
-	err = e.AddLE(chunk.Extensible.ChannelMask)
-	if err != nil {
-		return fmt.Errorf("error encoding channel mask - %w", err)
-	}
+type fmtField struct {
+	name  string
+	value any
+}
 
-	err = e.AddLE(chunk.Extensible.SubFormat)
-	if err != nil {
-		return fmt.Errorf("error encoding sub format - %w", err)
-	}
-
-	if len(chunk.Extensible.ExtraData) > 0 {
-		n, err := e.w.Write(chunk.Extensible.ExtraData)
-		e.WrittenBytes += n
-
+func (e *Encoder) writeFmtFields(fields []fmtField) error {
+	for _, field := range fields {
+		err := e.AddLE(field.value)
 		if err != nil {
-			return fmt.Errorf("error encoding extensible extra data - %w", err)
+			return fmt.Errorf("error encoding the %s - %w", field.name, err)
 		}
 	}
 
@@ -643,6 +537,44 @@ func (e *Encoder) writeUnknownChunks(beforeData bool) error {
 	return nil
 }
 
+// writePreDataChunks writes the unknown chunks that precede the data chunk, once.
+func (e *Encoder) writePreDataChunks() error {
+	if e.wroteUnknownPre {
+		return nil
+	}
+
+	err := e.writeUnknownChunks(true)
+	if err != nil {
+		return fmt.Errorf("failed to write pre-data unknown chunks: %w", err)
+	}
+
+	e.wroteUnknownPre = true
+
+	return nil
+}
+
+// writePostDataChunks ends the data chunk and writes the unknown chunks that
+// follow it, once.
+func (e *Encoder) writePostDataChunks() error {
+	if e.wroteUnknownPost {
+		return nil
+	}
+
+	err := e.finishDataChunk()
+	if err != nil {
+		return err
+	}
+
+	err = e.writeUnknownChunks(false)
+	if err != nil {
+		return fmt.Errorf("failed to write post-data unknown chunks: %w", err)
+	}
+
+	e.wroteUnknownPost = true
+
+	return nil
+}
+
 // Close flushes the content to disk, make sure the headers are up to date
 // Note that the underlying writer is NOT being closed.
 func (e *Encoder) Close() error {
@@ -650,6 +582,28 @@ func (e *Encoder) Close() error {
 		return nil
 	}
 
+	err := e.writePendingChunks()
+	if err != nil {
+		return err
+	}
+
+	err = e.patchSizes()
+	if err != nil {
+		return err
+	}
+
+	if f, ok := e.w.(*os.File); ok {
+		err := f.Sync()
+		if err != nil {
+			return fmt.Errorf("failed to sync file: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// writePendingChunks writes everything that is still missing from the file.
+func (e *Encoder) writePendingChunks() error {
 	if !e.wroteHeader && (e.Metadata != nil || len(e.UnknownChunks) > 0) {
 		err := e.writeHeader()
 		if err != nil {
@@ -657,37 +611,29 @@ func (e *Encoder) Close() error {
 		}
 	}
 
-	if !e.wroteUnknownPre {
-		err := e.writeUnknownChunks(true)
-		if err != nil {
-			return fmt.Errorf("failed to write pre-data unknown chunks: %w", err)
-		}
-
-		e.wroteUnknownPre = true
+	err := e.writePreDataChunks()
+	if err != nil {
+		return err
 	}
 
-	if !e.wroteUnknownPost {
-		if err := e.finishDataChunk(); err != nil {
-			return err
-		}
-
-		err := e.writeUnknownChunks(false)
-		if err != nil {
-			return fmt.Errorf("failed to write post-data unknown chunks: %w", err)
-		}
-
-		e.wroteUnknownPost = true
+	err = e.writePostDataChunks()
+	if err != nil {
+		return err
 	}
 
 	// inject metadata at the end to not trip implementation not supporting
 	// metadata chunks
-	if e.Metadata != nil {
-		err := e.writeMetadata()
-		if err != nil {
-			return fmt.Errorf("failed to write metadata - %w", err)
-		}
+	err = e.writeMetadata()
+	if err != nil {
+		return fmt.Errorf("failed to write metadata - %w", err)
 	}
 
+	return nil
+}
+
+// patchSizes fills in the RIFF and data chunk sizes that were unknown while
+// streaming, then returns to the end of the file.
+func (e *Encoder) patchSizes() error {
 	// go back and write total size in header
 	_, err := e.w.Seek(4, 0)
 	if err != nil {
@@ -716,13 +662,6 @@ func (e *Encoder) Close() error {
 	_, err = e.w.Seek(0, 2)
 	if err != nil {
 		return fmt.Errorf("failed to seek to end of file: %w", err)
-	}
-
-	if f, ok := e.w.(*os.File); ok {
-		err := f.Sync()
-		if err != nil {
-			return fmt.Errorf("failed to sync file: %w", err)
-		}
 	}
 
 	return nil

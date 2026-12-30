@@ -14,7 +14,7 @@ func TestClampFloat32(t *testing.T) {
 		{"in range", 0.5, -1, 1, 0.5},
 		{"at max", 1, -1, 1, 1},
 		{"above max", 2, -1, 1, 1},
-		{"zero", 0, -1, 1, 0},
+		{"at zero", 0, -1, 1, 0},
 	}
 
 	for _, tt := range tests {
@@ -128,16 +128,19 @@ func TestFloat32ToPCMInt32(t *testing.T) {
 
 // Every unsigned byte has an exact centered power-of-two representation.
 func TestPCM8CenteredRoundTrip(t *testing.T) {
-	for value := 0; value < 256; value++ {
+	for value := range 256 {
 		sample := normalizePCMInt(value, 8)
+
 		want := float32(value-128) / 128
 		if sample != want {
 			t.Fatalf("byte %d: got %g, want %g", value, sample, want)
 		}
+
 		if got := float32ToPCMUint8(sample); got != uint8(value) {
 			t.Fatalf("byte %d reencoded as %d", value, got)
 		}
 	}
+
 	for _, sample := range []float32{1.0 / 128, -1.0 / 128, .5, -.5} {
 		if got := normalizePCMInt(int(float32ToPCMUint8(sample)), 8); got != sample {
 			t.Fatalf("sample %g redecoded as %g", sample, got)

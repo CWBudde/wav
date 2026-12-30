@@ -20,7 +20,7 @@ func main() {
 	}
 
 	if errors.Is(err, errMissingPath) {
-		fmt.Println(missingPathMessage)
+		fmt.Fprintln(os.Stdout, missingPathMessage)
 		os.Exit(1)
 	}
 

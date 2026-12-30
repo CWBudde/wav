@@ -28,7 +28,7 @@ func main() {
 	}
 
 	if errors.Is(err, errMissingPath) {
-		fmt.Println(missingPathMessage)
+		fmt.Fprintln(os.Stdout, missingPathMessage)
 		os.Exit(1)
 	}
 
@@ -91,36 +91,9 @@ func run(args []string, currentUser func() (*user.User, error), out io.Writer) e
 
 	encoder := aiff.NewEncoder(outFile, int(decoder.SampleRate), int(decoder.BitDepth), int(decoder.NumChans))
 
-	format := &audio.Format{
-		NumChannels: int(decoder.NumChans),
-		SampleRate:  int(decoder.SampleRate),
-	}
-
-	bufferSize := 1000000
-	buf := &audio.Float32Buffer{Data: make([]float32, bufferSize), Format: format}
-
-	var num int
-	for err == nil {
-		num, err = decoder.PCMBuffer(buf)
-		if err != nil {
-			break
-		}
-
-		if num == 0 {
-			break
-		}
-
-		data := buf.Data
-		if num != len(data) {
-			data = data[:num]
-		}
-
-		intBuf := float32ToIntBuffer(data, format, int(decoder.BitDepth))
-
-		err := encoder.Write(intBuf)
-		if err != nil {
-			return fmt.Errorf("failed to write AIFF data: %w", err)
-		}
+	err = copySamples(encoder, decoder)
+	if err != nil {
+		return err
 	}
 
 	err = encoder.Close()
@@ -131,6 +104,32 @@ func run(args []string, currentUser func() (*user.User, error), out io.Writer) e
 	fmt.Fprintf(out, "Wav file converted to %s\n", outPath)
 
 	return nil
+}
+
+func copySamples(encoder *aiff.Encoder, decoder *wav.Decoder) error {
+	format := &audio.Format{
+		NumChannels: int(decoder.NumChans),
+		SampleRate:  int(decoder.SampleRate),
+	}
+
+	bufferSize := 1000000
+	buf := &audio.Float32Buffer{Data: make([]float32, bufferSize), Format: format}
+
+	for {
+		num, err := decoder.PCMBuffer(buf)
+		if err != nil {
+			return fmt.Errorf("failed to decode WAV data: %w", err)
+		}
+
+		if num == 0 {
+			return nil
+		}
+
+		err = encoder.Write(float32ToIntBuffer(buf.Data[:num], format, int(decoder.BitDepth)))
+		if err != nil {
+			return fmt.Errorf("failed to write AIFF data: %w", err)
+		}
+	}
 }
 
 func float32ToIntBuffer(data []float32, format *audio.Format, bitDepth int) *audio.IntBuffer {

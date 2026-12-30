@@ -22,130 +22,129 @@ var (
 )
 
 // DecodeSamplerChunk decodes a smpl chunk and put the data in Decoder.Metadata.SamplerInfo.
-func DecodeSamplerChunk(d *Decoder, ch *riff.Chunk) error {
-	if ch == nil {
+func DecodeSamplerChunk(dec *Decoder, chunk *riff.Chunk) error {
+	if chunk == nil {
 		return errSmplNilChunk
 	}
 
-	if d == nil {
+	if dec == nil {
 		return errSmplNilDecoder
 	}
 
-	if ch.ID == CIDSmpl {
-		// read the entire chunk in memory
-		buf := make([]byte, ch.Size)
+	if chunk.ID != CIDSmpl {
+		chunk.Drain()
 
-		n, err := io.ReadFull(ch, buf)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return fmt.Errorf("failed to read the smpl chunk - %w", err)
-		}
-
-		buf = buf[:n]
-
-		if d.Metadata == nil {
-			d.Metadata = &Metadata{}
-		}
-
-		d.Metadata.SamplerInfo = &SamplerInfo{}
-
-		Reader := bytes.NewReader(buf)
-
-		scratch := make([]byte, 4)
-
-		_, err = Reader.Read(scratch)
-		if err != nil {
-			return errSmplManufacturerReadFail
-		}
-
-		copy(d.Metadata.SamplerInfo.Manufacturer[:], scratch[:4])
-
-		_, err = Reader.Read(scratch)
-		if err != nil {
-			return errSmplProductReadFail
-		}
-
-		copy(d.Metadata.SamplerInfo.Product[:], scratch[:4])
-
-		err = binary.Read(Reader, binary.LittleEndian, &d.Metadata.SamplerInfo.SamplePeriod)
-		if err != nil {
-			return fmt.Errorf("failed to read sample period: %w", err)
-		}
-
-		err = binary.Read(Reader, binary.LittleEndian, &d.Metadata.SamplerInfo.MIDIUnityNote)
-		if err != nil {
-			return fmt.Errorf("failed to read MIDI unity note: %w", err)
-		}
-
-		err = binary.Read(Reader, binary.LittleEndian, &d.Metadata.SamplerInfo.MIDIPitchFraction)
-		if err != nil {
-			return fmt.Errorf("failed to read MIDI pitch fraction: %w", err)
-		}
-
-		err = binary.Read(Reader, binary.LittleEndian, &d.Metadata.SamplerInfo.SMPTEFormat)
-		if err != nil {
-			return fmt.Errorf("failed to read SMPTE format: %w", err)
-		}
-
-		err = binary.Read(Reader, binary.LittleEndian, &d.Metadata.SamplerInfo.SMPTEOffset)
-		if err != nil {
-			return fmt.Errorf("failed to read SMPTE offset: %w", err)
-		}
-
-		err = binary.Read(Reader, binary.LittleEndian, &d.Metadata.SamplerInfo.NumSampleLoops)
-		if err != nil {
-			return fmt.Errorf("failed to read number of sample loops: %w", err)
-		}
-
-		var remaining uint32
-		// sampler data
-		err = binary.Read(Reader, binary.BigEndian, &remaining)
-		if err != nil {
-			return fmt.Errorf("failed to read remaining sampler data: %w", err)
-		}
-
-		if d.Metadata.SamplerInfo.NumSampleLoops > 0 {
-			d.Metadata.SamplerInfo.Loops = []*SampleLoop{}
-			for range d.Metadata.SamplerInfo.NumSampleLoops {
-				sampleLoop := &SampleLoop{}
-
-				_, err = Reader.Read(scratch)
-				if err != nil {
-					return errSmplCuePointIDReadFail
-				}
-
-				copy(sampleLoop.CuePointID[:], scratch[:4])
-
-				err := binary.Read(Reader, binary.LittleEndian, &sampleLoop.Type)
-				if err != nil {
-					return fmt.Errorf("failed to read sample loop type: %w", err)
-				}
-
-				err = binary.Read(Reader, binary.LittleEndian, &sampleLoop.Start)
-				if err != nil {
-					return fmt.Errorf("failed to read sample loop start: %w", err)
-				}
-
-				err = binary.Read(Reader, binary.LittleEndian, &sampleLoop.End)
-				if err != nil {
-					return fmt.Errorf("failed to read sample loop end: %w", err)
-				}
-
-				err = binary.Read(Reader, binary.LittleEndian, &sampleLoop.Fraction)
-				if err != nil {
-					return fmt.Errorf("failed to read sample loop fraction: %w", err)
-				}
-
-				err = binary.Read(Reader, binary.LittleEndian, &sampleLoop.PlayCount)
-				if err != nil {
-					return fmt.Errorf("failed to read sample loop play count: %w", err)
-				}
-
-				d.Metadata.SamplerInfo.Loops = append(d.Metadata.SamplerInfo.Loops, sampleLoop)
-			}
-		}
+		return nil
 	}
 
-	ch.Drain()
+	// read the entire chunk in memory
+	buf := make([]byte, chunk.Size)
+
+	size, err := io.ReadFull(chunk, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("failed to read the smpl chunk - %w", err)
+	}
+
+	if dec.Metadata == nil {
+		dec.Metadata = &Metadata{}
+	}
+
+	dec.Metadata.SamplerInfo = &SamplerInfo{}
+
+	err = decodeSamplerInfo(bytes.NewReader(buf[:size]), dec.Metadata.SamplerInfo)
+	if err != nil {
+		return err
+	}
+
+	chunk.Drain()
+
+	return nil
+}
+
+func decodeSamplerInfo(reader *bytes.Reader, info *SamplerInfo) error {
+	scratch := make([]byte, 4)
+
+	_, err := reader.Read(scratch)
+	if err != nil {
+		return errSmplManufacturerReadFail
+	}
+
+	copy(info.Manufacturer[:], scratch)
+
+	_, err = reader.Read(scratch)
+	if err != nil {
+		return errSmplProductReadFail
+	}
+
+	copy(info.Product[:], scratch)
+
+	var samplerDataSize uint32
+
+	err = readSmplFields(reader, []smplField{
+		{"sample period", &info.SamplePeriod},
+		{"MIDI unity note", &info.MIDIUnityNote},
+		{"MIDI pitch fraction", &info.MIDIPitchFraction},
+		{"SMPTE format", &info.SMPTEFormat},
+		{"SMPTE offset", &info.SMPTEOffset},
+		{"number of sample loops", &info.NumSampleLoops},
+		{"remaining sampler data", &samplerDataSize},
+	})
+	if err != nil {
+		return err
+	}
+
+	if info.NumSampleLoops == 0 {
+		return nil
+	}
+
+	info.Loops = []*SampleLoop{}
+
+	for range info.NumSampleLoops {
+		loop, err := decodeSampleLoop(reader)
+		if err != nil {
+			return err
+		}
+
+		info.Loops = append(info.Loops, loop)
+	}
+
+	return nil
+}
+
+func decodeSampleLoop(reader *bytes.Reader) (*SampleLoop, error) {
+	loop := &SampleLoop{}
+
+	_, err := reader.Read(loop.CuePointID[:])
+	if err != nil {
+		return nil, errSmplCuePointIDReadFail
+	}
+
+	err = readSmplFields(reader, []smplField{
+		{"sample loop type", &loop.Type},
+		{"sample loop start", &loop.Start},
+		{"sample loop end", &loop.End},
+		{"sample loop fraction", &loop.Fraction},
+		{"sample loop play count", &loop.PlayCount},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return loop, nil
+}
+
+type smplField struct {
+	name string
+	dst  any
+}
+
+func readSmplFields(reader io.Reader, fields []smplField) error {
+	for _, field := range fields {
+		err := binary.Read(reader, binary.LittleEndian, field.dst)
+		if err != nil {
+			return fmt.Errorf("failed to read %s: %w", field.name, err)
+		}
+	}
 
 	return nil
 }
