@@ -8,6 +8,10 @@
   them as the end of the stream.
 - `wavtoaiff` fails when the WAV data cannot be decoded. It used to write a
   truncated or empty AIFF file and report success.
+- `Decoder.FwdToPCM`, and with it `PCMBuffer`, `FullPCMBuffer` and `Rewind`, skip
+  metadata chunks that are malformed or over 16 MiB. Since v0.1.2 they refused such
+  files although the audio was fine, for example `fixtures/6_Channel_ID.wav`.
+  `ReadMetadata` still returns an error, as do read errors and files that end early.
 
 ## v0.1.5
 

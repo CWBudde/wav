@@ -1,6 +1,7 @@
 package wav
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -82,6 +83,7 @@ type Decoder struct {
 	metadataRead         bool
 	metadataBytes        int64
 	headerMetadataRewind bool
+	skipHeaderMetadata   bool // while FwdToPCM runs readHeaders
 }
 
 // NewDecoder creates a decoder for the passed wav reader.
@@ -297,12 +299,19 @@ func (d *Decoder) readMetadataChunk(chunk *riff.Chunk, seenData *bool) error {
 
 // FwdToPCM forwards the underlying reader until the start of the PCM chunk.
 // If the PCM chunk was already read, no data will be found (you need to rewind).
+//
+// Metadata on the way is decoded if possible. A chunk that is malformed or larger
+// than MaxMetadataChunkBytes is skipped, since the audio does not depend on it.
+// ReadMetadata reports it as an error.
 func (d *Decoder) FwdToPCM() error {
 	if d == nil {
 		return ErrPCMDataNotFound
 	}
 
+	d.skipHeaderMetadata = true
 	d.err = d.readHeaders()
+	d.skipHeaderMetadata = false
+
 	if d.err != nil {
 		return d.err
 	}
@@ -321,17 +330,10 @@ func (d *Decoder) FwdToPCM() error {
 			break
 		}
 
-		handled, err := d.decodeChunkViaRegistry(chunk)
-		if err != nil {
-			d.err = err
+		d.err = d.decodeOrSkipChunk(chunk)
+		if d.err != nil {
 			return d.err
 		}
-
-		if handled {
-			continue
-		}
-
-		chunk.Drain()
 	}
 
 	if chunk == nil {
@@ -339,6 +341,32 @@ func (d *Decoder) FwdToPCM() error {
 	}
 
 	d.pcmDataAccessed = true
+
+	return nil
+}
+
+// decodeOrSkipChunk consumes a chunk and decodes it if that works. It returns read
+// errors only, and therefore reads the payload before it decodes.
+func (d *Decoder) decodeOrSkipChunk(chunk *riff.Chunk) error {
+	if chunk.Size > MaxMetadataChunkBytes { // not worth the memory
+		return skipChunk(chunk)
+	}
+
+	payload, err := io.ReadAll(chunk.R)
+	if err != nil {
+		return fmt.Errorf("read chunk %q: %w", chunk.ID, err)
+	}
+
+	chunk.R = bytes.NewReader(payload)
+	_, _ = d.decodeChunkViaRegistry(chunk) // malformed metadata
+
+	return nil
+}
+
+func skipChunk(chunk *riff.Chunk) error {
+	if _, err := io.CopyN(io.Discard, chunk.R, int64(chunk.Size)); err != nil {
+		return fmt.Errorf("skip chunk %q: %w", chunk.ID, err)
+	}
 
 	return nil
 }
@@ -668,6 +696,11 @@ func (d *Decoder) processFmtChunk(chunk *riff.Chunk, rewindBytes int64) error {
 
 func (d *Decoder) processNonFmtChunk(chunk *riff.Chunk, rewindBytes *int64) error {
 	*rewindBytes += int64(chunk.Size) + int64(chunk.Size&1) + 8
+
+	if d.skipHeaderMetadata { // the chunk comes again after the rewind to it
+		return skipChunk(chunk)
+	}
+
 	switch chunk.ID {
 	case CIDList, CIDSmpl, CIDBext, CIDCart:
 		if chunk.Size < 0 || int64(chunk.Size) > maxMetadataBytes-d.metadataBytes {
