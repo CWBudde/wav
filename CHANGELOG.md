@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [v0.1.6] - 2027-01-02
 
 - `Encoder.WriteFrame` returns an error when writing the header fails. It used to
   discard that error and keep writing, which left a corrupt file.
